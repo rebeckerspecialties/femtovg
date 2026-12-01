@@ -1,0 +1,392 @@
+{
+  "Firefox empty state": [
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1920,
+      "height": 1080,
+      "driver_bytes": 2342912,
+      "memoryless": false
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    }
+  ],
+  "UI cards": [
+    {
+      "width": 1088,
+      "height": 704,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 704,
+      "driver_bytes": 0,
+      "memoryless": true
+    }
+  ],
+  "1 nested groups": [
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    }
+  ],
+  "4 nested groups": [
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    }
+  ],
+  "8 nested groups": [
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    }
+  ],
+  "16 nested groups": [
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    },
+    {
+      "width": 1088,
+      "height": 1088,
+      "driver_bytes": 0,
+      "memoryless": true
+    }
+  ]
+}

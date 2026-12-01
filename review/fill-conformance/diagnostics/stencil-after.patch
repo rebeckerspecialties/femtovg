@@ -1,0 +1,36 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -22,6 +22,7 @@
+ debug = true
+
+ [dependencies]
++objc2-metal = {version="0.3.2", default-features=false, features=["MTLResource"]}
+ fnv = { version = "1.0.7" }
+ rgb = "0.8.50"
+ bytemuck = { version = "1.16", features = ["derive"] }
+--- a/src/renderer/wgpu.rs
++++ b/src/renderer/wgpu.rs
+@@ -3276,7 +3276,7 @@
+     if memoryless {
+         usage |= wgpu::TextureUsages::TRANSIENT_ATTACHMENT;
+     }
+-    device.create_texture(&wgpu::TextureDescriptor {
++    let texture = device.create_texture(&wgpu::TextureDescriptor {
+         label: Some("Stencil buffer"),
+         size: wgpu::Extent3d {
+             width,
+@@ -3289,7 +3289,13 @@
+         format: wgpu::TextureFormat::Stencil8,
+         view_formats: &[],
+         usage,
+-    })
++    });
++    use objc2_metal::MTLResource;
++    // The guard retains the Metal texture throughout this read-only query.
++    let hal = unsafe { texture.as_hal::<wgpu::hal::api::Metal>() }.unwrap();
++    eprintln!("alloc {} {} {} {}", width, height, hal.raw_handle().allocatedSize(), texture.usage().contains(wgpu::TextureUsages::TRANSIENT_ATTACHMENT));
++    drop(hal);
++    texture
+ }
+
+ /// Whose stencil the current target's passes attach.

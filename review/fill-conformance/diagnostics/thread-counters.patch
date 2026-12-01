@@ -1,0 +1,28 @@
+--- a/tools/svg-harness/src/gpu.rs
++++ b/tools/svg-harness/src/gpu.rs
+@@ -101,9 +101,13 @@
+     /// Draws one frame of `tree` at `zoom` and waits for the GPU to finish it.
+     pub fn draw(&mut self, tree: &usvg::Tree, zoom: f32) -> FrameTime {
+         let started = Instant::now();
++        let initial_count = instruction_count();
+         self.painter.render(&mut self.canvas, tree, zoom);
++        let walk = instruction_count();
+         self.transient_bytes = self.canvas.transient_image_bytes();
+         let commands = self.canvas.flush_to_output(&self.target);
++        let end = instruction_count();
++        eprintln!("instructions {} {}", walk - initial_count, end - initial_count);
+         let encode = started.elapsed();
+         self.queue.submit(commands);
+         self.device
+@@ -179,3 +183,11 @@
+             .map_err(|e| format!("{path}: {e}"))
+     }
+ }
++
++fn instruction_count() -> u64 {
++    extern "C" { fn thread_selfcounts(kind: i32, data: *mut std::ffi::c_void, length: usize) -> i32; }
++    let mut counts = [0u64; 2];
++    let r = unsafe { thread_selfcounts(1, counts.as_mut_ptr().cast(), std::mem::size_of_val(&counts)) };
++    assert_eq!(r, 0);
++    counts[0]
++}
