@@ -80,3 +80,13 @@ svg-harness time --frames 201 --frame 1920x1080 --box 1080@420,0 workloads/cards
 The five-column sheets show the before and after builds, software Chromium, then each build against Chromium. Red marks a maximum channel error above 20/255. Orange marks 1–20/255. The per-frame CSV uses B for the base and A for the PR. Empty cells denote a reference that was not captured at that framing. [Curves](fill-hairpin.png) · [Compound fills](compound-fills.png) · [Acute corners](acute-corners.png) · [Per-frame comparisons](frames.csv)
 
 The timing and memory JSON files retain the pair number, workload and build. The diagnostic patches can be applied locally to repeat the instruction and Metal allocation measurements. The stencil dumps list every allocation event over two frames, including the persistent screen stencil when used. The table above counts layer storage per frame. [Timings](frame-timing.jsonl) · [Render-thread instructions](render-thread.jsonl) · [Process memory](memory.jsonl) · [Metal before](stencil-before.json) · [Metal after](stencil-after.json) · [Diagnostic patches](diagnostics)
+
+## Zoom gesture
+
+The animated matrix uses the exact baseline and PR binaries shown above. Both render the same zoom sequence on a persistent canvas, from 0.25× to 4× and back. Chromium software references are captured independently at each scale. The 460 × 260 frames are shown as fixed pixel crops enlarged 2×. The labels count outliers in each crop. [GIF](zoom-matrix.gif) · [Lossless WebP](zoom-matrix.webp) · [Per-step counts](zoom-matrix.csv) · [Generator](diagnostics/zoom-matrix.py)
+
+## Older Apple devices
+
+The original PR path was compared on each device against the same code with a backed stencil. Each workload used 14 paired runs of 200 warm frames per arm. On A12, the card workload was within timing variation and the 16-layer workload saved 20.75 MiB of Metal stencil backing with a 5.9% slowdown. All 209 A12 corpus frames matched between the two storage modes. On A10X, the cards slowed by 24.9% and the 16-layer workload ran 5.0% faster. In the latter, stencil backing fell by 20.25 MiB. Three of 209 A10X frames changed by at most 1/255, on single-pass cases without offscreen stencils. The A10X disconnected during a separate cache trial.
+
+The local viewport-cache experiment is independent of the PR. It preserved the 20.75 MiB saving on the XS and narrowed the nested slowdown to 1.48%. On A13 (SE2) and A14 (iPhone 12), the same cache experiment gave paired median changes of −8.97% and −1.61% on the nested case, and +1.39% and +1.81% on the card case. The A14 GPU counter capture saw zero partial renders with either storage mode. The remaining A12 CPU encoding cost is under investigation.

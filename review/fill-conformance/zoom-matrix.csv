@@ -1,0 +1,85 @@
+frame,zoom,case,before_outliers,after_outliers
+0,0.25,422 cusp,10,9
+0,0.25,423 bars and ring,160,160
+0,0.25,433 short sliver,0,0
+1,0.33,422 cusp,19,18
+1,0.33,423 bars and ring,208,208
+1,0.33,433 short sliver,0,0
+2,0.5,422 cusp,13,12
+2,0.5,423 bars and ring,400,400
+2,0.5,433 short sliver,0,0
+3,0.65,422 cusp,10,10
+3,0.65,423 bars and ring,102,102
+3,0.65,433 short sliver,18,18
+4,0.75,422 cusp,8,7
+4,0.75,423 bars and ring,440,440
+4,0.75,433 short sliver,0,0
+5,0.9,422 cusp,8,8
+5,0.9,423 bars and ring,990,440
+5,0.9,433 short sliver,20,20
+6,1,422 cusp,7,6
+6,1,423 bars and ring,770,110
+6,1,433 short sliver,0,0
+7,1.25,422 cusp,16,15
+7,1.25,423 bars and ring,550,660
+7,1.25,433 short sliver,70,70
+8,1.5,422 cusp,12,14
+8,1.5,423 bars and ring,0,0
+8,1.5,433 short sliver,168,168
+9,1.75,422 cusp,13,11
+9,1.75,423 bars and ring,330,330
+9,1.75,433 short sliver,220,220
+10,2,422 cusp,15,12
+10,2,423 bars and ring,220,220
+10,2,433 short sliver,204,204
+11,2.5,422 cusp,16,12
+11,2.5,423 bars and ring,0,0
+11,2.5,433 short sliver,149,0
+12,3,422 cusp,14,13
+12,3,423 bars and ring,220,220
+12,3,433 short sliver,157,0
+13,3.5,422 cusp,17,15
+13,3.5,423 bars and ring,0,0
+13,3.5,433 short sliver,140,0
+14,4,422 cusp,12,10
+14,4,423 bars and ring,0,0
+14,4,433 short sliver,161,112
+15,3.5,422 cusp,17,15
+15,3.5,423 bars and ring,0,0
+15,3.5,433 short sliver,140,0
+16,3,422 cusp,14,13
+16,3,423 bars and ring,220,220
+16,3,433 short sliver,157,0
+17,2.5,422 cusp,16,12
+17,2.5,423 bars and ring,0,0
+17,2.5,433 short sliver,149,0
+18,2,422 cusp,15,12
+18,2,423 bars and ring,220,220
+18,2,433 short sliver,204,204
+19,1.75,422 cusp,13,11
+19,1.75,423 bars and ring,330,330
+19,1.75,433 short sliver,220,220
+20,1.5,422 cusp,12,14
+20,1.5,423 bars and ring,0,0
+20,1.5,433 short sliver,168,168
+21,1.25,422 cusp,16,15
+21,1.25,423 bars and ring,550,660
+21,1.25,433 short sliver,70,70
+22,1,422 cusp,7,6
+22,1,423 bars and ring,770,110
+22,1,433 short sliver,0,0
+23,0.9,422 cusp,8,8
+23,0.9,423 bars and ring,990,440
+23,0.9,433 short sliver,20,20
+24,0.75,422 cusp,8,7
+24,0.75,423 bars and ring,440,440
+24,0.75,433 short sliver,0,0
+25,0.65,422 cusp,10,10
+25,0.65,423 bars and ring,102,102
+25,0.65,433 short sliver,18,18
+26,0.5,422 cusp,13,12
+26,0.5,423 bars and ring,400,400
+26,0.5,433 short sliver,0,0
+27,0.33,422 cusp,19,18
+27,0.33,423 bars and ring,208,208
+27,0.33,433 short sliver,0,0
