@@ -29,19 +29,20 @@ def shoot(r, svg, out, w, h):
 def load(p):
     im = Image.open(p).convert('RGBA'); bg = Image.new('RGBA', im.size, 'white'); bg.alpha_composite(im)
     return np.asarray(bg.convert('RGB'), np.int16)
-for svg in sorted(f for f in os.listdir(D) if f.endswith('.svg')):
-    n = svg[:-4]
-    if n.startswith('extra_'):
-        print(f'{n:52} render_node output (the node layer only): not comparable with a page')
-        continue
-    w, h = Image.open(f'{D}/{n}__old.png').size
-    for r in ('chrome', 'firefox', 'stp'):
-        out = f'{D}/{n}__{r}.png'
-        if not os.path.exists(out): shoot(r, f'{D}/{svg}', out, w, h)
-    old, new = load(f'{D}/{n}__old.png'), load(f'{D}/{n}__new.png')
-    cells = []
-    for r in ('chrome', 'firefox', 'stp'):
-        b = load(f'{D}/{n}__{r}.png')
-        f = lambda a, t: (np.abs(a - b).max(2) > t).mean() * 100
-        cells.append(f'{r}: {f(old,20):5.2f} -> {f(new,20):5.2f} ({f(old,8):5.2f} -> {f(new,8):5.2f})')
-    print(f'{n:52}', ' | '.join(cells))
+if __name__ == '__main__':
+    for svg in sorted(f for f in os.listdir(D) if f.endswith('.svg')):
+        n = svg[:-4]
+        if n.startswith('extra_'):
+            print(f'{n:52} render_node output (the node layer only): not comparable with a page')
+            continue
+        w, h = Image.open(f'{D}/{n}__old.png').size
+        for r in ('chrome', 'firefox', 'stp'):
+            out = f'{D}/{n}__{r}.png'
+            if not os.path.exists(out): shoot(r, f'{D}/{svg}', out, w, h)
+        old, new = load(f'{D}/{n}__old.png'), load(f'{D}/{n}__new.png')
+        cells = []
+        for r in ('chrome', 'firefox', 'stp'):
+            b = load(f'{D}/{n}__{r}.png')
+            f = lambda a, t: (np.abs(a - b).max(2) > t).mean() * 100
+            cells.append(f'{r}: {f(old,20):5.2f} -> {f(new,20):5.2f} ({f(old,8):5.2f} -> {f(new,8):5.2f})')
+        print(f'{n:52}', ' | '.join(cells))

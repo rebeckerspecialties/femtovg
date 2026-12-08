@@ -11,7 +11,7 @@ from PIL import Image
 from render import CANARY, FIREFOX, STP, BIN, natural_size
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-RESVG = {'r48': 'resvg-0.48.1', 'r49': 'resvg-0.49.0', 'rT': 'resvg-fix', 'rE': 'resvg-E', 'rB': 'resvg-B', 'rB2': 'resvg-B2'}
+RESVG = {'r48': 'resvg-0.48.1', 'r49': 'resvg-0.49.0', 'rT': 'resvg-fix', 'rE': 'resvg-E', 'rB': 'resvg-B', 'rB2': 'resvg-B2', 'r51': 'resvg-main', 'rU': 'resvg-pr'}
 BROWSERS = ['chrome', 'firefox', 'webkit', 'stp']
 
 
