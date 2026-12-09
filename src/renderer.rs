@@ -34,7 +34,7 @@ pub struct Drawable {
 pub enum CommandType {
     /// Intersects the persistent stencil clip with a path: the drawables carry
     /// the winding fan triangles and `triangles_verts` the resolve quad over
-    /// the path bounds. `fill_rule` is the clip-rule.
+    /// the previously visible clip bounds. `fill_rule` is the clip-rule.
     ClipFill,
     /// Rewrites the persistent stencil clip with a full-canvas quad
     /// (`triangles_verts`): `visible: true` arms the clip plane (everything
@@ -104,6 +104,7 @@ pub struct Command {
     pub(crate) drawables: Vec<Drawable>,
     pub(crate) triangles_verts: Option<(usize, usize)>,
     pub(crate) image: Option<ImageId>,
+    pub(crate) filter_scratch: Option<ImageId>,
     pub(crate) glyph_texture: GlyphTexture,
     pub(crate) fill_rule: FillRule,
     pub(crate) composite_operation: CompositeOperationState,
@@ -118,6 +119,7 @@ impl Command {
             drawables: Vec::new(),
             triangles_verts: None,
             image: None,
+            filter_scratch: None,
             glyph_texture: GlyphTexture::default(),
             fill_rule: FillRule::default(),
             composite_operation: CompositeOperationState::default(),
@@ -126,7 +128,7 @@ impl Command {
 }
 
 /// Represents different render targets (screen or image).
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Copy, Clone, Debug, Eq, Hash, PartialEq, Ord, PartialOrd)]
 pub enum RenderTarget {
     /// Render to the screen.
     Screen,
@@ -208,6 +210,20 @@ pub trait Renderer {
     fn max_texture_size(&self) -> usize {
         8192
     }
+
+    /// Backend allocation charged when the transient pool creates `info`.
+    /// Renderers override this for attachments or scratch reserved alongside
+    /// pooled images.
+    fn transient_image_cost(&self, info: ImageInfo) -> usize {
+        let bytes_per_pixel = match info.format() {
+            crate::PixelFormat::Gray8 => 1,
+            crate::PixelFormat::Rgb8 => 3,
+            crate::PixelFormat::Rgba8 => 4,
+        };
+        info.width()
+            .saturating_mul(info.height())
+            .saturating_mul(bytes_per_pixel)
+    }
 }
 
 /// Marker trait for renderers that don't have a surface.
@@ -286,6 +302,11 @@ pub enum ShaderType {
     FillGradientTwoPointRadial,
     /// Fill image two-point radial gradient shader (multi-stop LUT variant).
     FillImageGradientTwoPointRadial,
+    /// Turbulence generator shader (SVG `feTurbulence`); samples the noise
+    /// lattice bound in place of the image.
+    FilterImageTurbulence,
+    /// sRGB transfer-curve shader: linearRGB to sRGB, or the reverse.
+    FilterImageTransfer,
 }
 
 impl ShaderType {
@@ -305,6 +326,8 @@ impl ShaderType {
             Self::FilterImageColorMatrix => 10,
             Self::FillGradientTwoPointRadial => 11,
             Self::FillImageGradientTwoPointRadial => 12,
+            Self::FilterImageTurbulence => 13,
+            Self::FilterImageTransfer => 14,
         }
     }
 
@@ -314,15 +337,26 @@ impl ShaderType {
     }
 }
 
+/// The largest standard deviation one Gaussian blur pass renders. The
+/// fragment shader's blur loop is bounded at 24 taps per side (GLES 2.0 needs
+/// a constant loop bound) and the kernel reaches 3 sigma, so a pass covers
+/// sigma 8 exactly and no more. A blur above it is not clamped away: the chain
+/// planner (`filter_passes` in lib.rs) runs it as several passes of at most
+/// this sigma, which compose in quadrature to the requested one. The
+/// coefficients below and the shader's tap count agree on this value.
+pub(crate) const MAX_BLUR_SIGMA: f32 = 8.0;
+
 /// Gaussian blur coefficients for `sigma`, sanitized the same way for every
 /// backend. Sigma 0 (or negative / NaN) would divide the coefficient by zero
-/// and blank the output instead of passing the image through, and a huge sigma
-/// must clamp to the bound the fragment shader's loop uses (GLES 2.0 needs a
-/// constant loop bound) so the coefficients and the iteration count agree.
-/// Near-zero renders as a visually exact copy. Returns the three coefficients
-/// and the sanitized sigma the shader must be given.
+/// and blank the output instead of passing the image through, and a sigma
+/// above [`MAX_BLUR_SIGMA`] must clamp to the bound the fragment shader's loop
+/// uses so the coefficients and the iteration count agree - a single
+/// `filter_image` pass renders such a sigma at the bound; a chain, a layer
+/// filter or a shadow blur splits it into passes first and never sends one
+/// above it. Near-zero renders as a visually exact copy. Returns the three
+/// coefficients and the sanitized sigma the shader must be given.
 pub(crate) fn gaussian_blur_coefficients(sigma: f32) -> ([f32; 3], f32) {
-    let sigma = if sigma > 0.0 { sigma.min(8.0) } else { 1e-3 };
+    let sigma = if sigma > 0.0 { sigma.min(MAX_BLUR_SIGMA) } else { 1e-3 };
     let x = 1. / ((2. * std::f32::consts::PI).sqrt() * sigma);
     let y = f32::exp(-0.5 / (sigma * sigma));
     ([x, y, y * y], sigma)
