@@ -184,8 +184,12 @@ pub fn layer_chain(group: &usvg::Group, filters: &Filters, scale: f32, root: Tra
             }
             Kind::ColorMatrix(cm) if from_previous(&input(0)) => color_matrix(cm),
             Kind::ComponentTransfer(ct) if from_previous(&input(0)) => alpha_transfer_matrix(ct),
-            // A radius that is not positive on both axes disables the primitive (Filter Effects 1, 9.17).
-            Kind::Morphology(m) if from_previous(&input(0)) && !(m.radius_x > 0.0 && m.radius_y > 0.0) => {
+            // A negative radius, or zero on both axes, disables the primitive (Filter Effects 1, 9.17). A zero on one
+            // axis leaves that axis alone, as Chromium, Firefox and WebKit draw it, though the spec disables it too.
+            Kind::Morphology(m)
+                if from_previous(&input(0))
+                    && (!(m.radius_x >= 0.0 && m.radius_y >= 0.0) || (m.radius_x == 0.0 && m.radius_y == 0.0)) =>
+            {
                 previous = Some(index);
                 continue;
             }
