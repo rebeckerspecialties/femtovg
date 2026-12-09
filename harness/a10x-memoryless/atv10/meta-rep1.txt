@@ -1,0 +1,2 @@
+tag=rep1 mode=ab thermal_start=nominal lowpower=false
+rc=0 seconds=288.2 thermal_end=nominal

@@ -1,0 +1,2 @@
+tag=x4pace mode=ab thermal_start=nominal lowpower=false
+rc=0 seconds=339.0 thermal_end=nominal

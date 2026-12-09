@@ -1,0 +1,55 @@
+name: FvgDev
+options:
+  bundleIdPrefix: co.rbckr
+settings:
+  base:
+    DEVELOPMENT_TEAM: 4GWK4YU2PW
+    CODE_SIGN_STYLE: Automatic
+    SWIFT_VERSION: "5.9"
+    GENERATE_INFOPLIST_FILE: YES
+    SWIFT_OBJC_BRIDGING_HEADER: Sources/Bridging-Header.h
+    INFOPLIST_KEY_UILaunchScreen_Generation: YES
+    INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+    DEAD_CODE_STRIPPING: YES
+    OTHER_LDFLAGS: ["-lfvg_dev"]
+targets:
+  FvgDev:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - Sources
+      - path: res/workloads
+        type: folder
+      - path: res/corpus
+        type: folder
+        optional: true
+    dependencies:
+      - sdk: Metal.framework
+      - sdk: QuartzCore.framework
+      - sdk: UIKit.framework
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1,2"
+        PRODUCT_BUNDLE_IDENTIFIER: co.rbckr.femtovgpmu.mlab
+        LIBRARY_SEARCH_PATHS: ["$(SRCROOT)/lib/ios"]
+  FvgDevTV:
+    type: application
+    platform: tvOS
+    deploymentTarget: "16.0"
+    sources:
+      - Sources
+      - path: res/workloads
+        type: folder
+      - path: res/corpus
+        type: folder
+        optional: true
+    dependencies:
+      - sdk: Metal.framework
+      - sdk: QuartzCore.framework
+      - sdk: UIKit.framework
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "3"
+        PRODUCT_BUNDLE_IDENTIFIER: co.rbckr.femtovgpmu.mlabtv
+        LIBRARY_SEARCH_PATHS: ["$(SRCROOT)/lib/tvos"]

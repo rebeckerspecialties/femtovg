@@ -1,0 +1,7 @@
+tag x2bg used already
+atv10 x2bg: x2bg ab ok in 409 s; tag=x2bg mode=ab thermal_start=nominal lowpower=false rc=0 seconds=394.9 thermal_end=nominal 
+tag x3spin used already
+atv10 x3spin: x3spin ab ok in 292 s; tag=x3spin mode=ab thermal_start=nominal lowpower=false rc=0 seconds=279.2 thermal_end=nominal 
+tag x4pace used already
+atv10 x4pace: x4pace ab ok in 346 s; tag=x4pace mode=ab thermal_start=nominal lowpower=false rc=0 seconds=339.0 thermal_end=nominal 
+chain done

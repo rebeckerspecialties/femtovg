@@ -1,0 +1,248 @@
+diff --git a/src/renderer/wgpu.rs b/src/renderer/wgpu.rs
+index 828c37bf..522f1411 100644
+--- a/src/renderer/wgpu.rs
++++ b/src/renderer/wgpu.rs
+@@ -737,7 +737,11 @@ impl WGPURenderer {
+         });
+ 
+         Self {
+-            memoryless_stencil: device.adapter_info().transient_saves_memory == Some(true),
++            memoryless_stencil: {
++                diag::load_env();
++                SHARED_ML.with(|m| m.borrow_mut().clear());
++                device.adapter_info().transient_saves_memory == Some(true) && !diag::on(diag::BACKED_ALL)
++            },
+             staging_belt: wgpu::util::StagingBelt::new(device.clone(), STAGING_CHUNK_BYTES),
+             pending_copies: Vec::new(),
+             device,
+@@ -1037,6 +1041,16 @@ impl WGPURenderer {
+     pub fn last_frame_slices(&self) -> &[u32] {
+         &self.last_frame_slices
+     }
++
++    /// Diagnostics: passes with a memoryless image / backed image / screen / no stencil, stencils created.
++    pub fn diag_take_stats() -> [u64; 8] {
++        diag::take()
++    }
++
++    /// Diagnostics: whether image stencils are memoryless by default.
++    pub fn diag_memoryless(&self) -> bool {
++        self.memoryless_stencil
++    }
+ }
+ 
+ /// What a blur's first draw reads the render target through, and
+@@ -1868,7 +1882,10 @@ impl FrameEncoder<'_> {
+         };
+         self.staging_belt.finish_and_recall_on_submit(&self.encoder);
+         self.slices.push(self.passes);
+-        (self.encoder.finish(), self.slices)
++        let t0 = std::time::Instant::now();
++        let r = (self.encoder.finish(), self.slices);
++        diag::add_ns(6, t0);
++        r
+     }
+ }
+ 
+@@ -3000,7 +3017,7 @@ impl PipelineState {
+                 ..Default::default()
+             },
+             depth_stencil: stencil_state.as_ref().map(|stencil_state| wgpu::DepthStencilState {
+-                format: wgpu::TextureFormat::Stencil8,
++                format: diag::format(),
+                 depth_write_enabled: Some(false),
+                 depth_compare: Some(wgpu::CompareFunction::Always),
+                 stencil: stencil_state.clone(),
+@@ -3261,6 +3278,58 @@ impl ViewportBindGroups {
+     }
+ }
+ 
++// ---- A10X memoryless diagnostics (not for upstream) ----
++// FVG_STENCIL: comma list. backed = image stencils get storage (accounting unchanged);
++// backed_all = renderer behaves as on an adapter without memoryless; d32s8 = Depth32FloatStencil8;
++// shared = one memoryless stencil per size; attach_all = image passes always attach their stencil;
++// screen_ml = the screen stencil is memoryless too when no clip is armed across passes.
++pub(crate) mod diag {
++    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
++    pub const BACKED: u32 = 1;
++    pub const BACKED_ALL: u32 = 2;
++    pub const D32S8: u32 = 4;
++    pub const SHARED: u32 = 8;
++    pub const ATTACH_ALL: u32 = 16;
++    pub const SCREEN_ML: u32 = 32;
++    pub static KNOBS: AtomicU32 = AtomicU32::new(0);
++    // passes attaching: memoryless image stencil, backed image stencil, screen stencil, none; stencils created
++    pub static STATS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
++    pub fn load_env() {
++        let mut k = 0;
++        for f in std::env::var("FVG_STENCIL").unwrap_or_default().split(',') {
++            k |= match f.trim() {
++                "backed" => BACKED,
++                "backed_all" => BACKED_ALL,
++                "d32s8" => D32S8,
++                "shared" => SHARED,
++                "attach_all" => ATTACH_ALL,
++                "screen_ml" => SCREEN_ML,
++                _ => 0,
++            };
++        }
++        KNOBS.store(k, Relaxed);
++    }
++    pub fn on(flag: u32) -> bool {
++        KNOBS.load(Relaxed) & flag != 0
++    }
++    pub fn bump(i: usize) {
++        STATS[i].fetch_add(1, Relaxed);
++    }
++    pub fn add_ns(i: usize, t: std::time::Instant) {
++        STATS[i].fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
++    }
++    pub fn take() -> [u64; 8] {
++        std::array::from_fn(|i| STATS[i].swap(0, Relaxed))
++    }
++    pub fn format() -> wgpu::TextureFormat {
++        if on(D32S8) {
++            wgpu::TextureFormat::Depth32FloatStencil8
++        } else {
++            wgpu::TextureFormat::Stencil8
++        }
++    }
++}
++
+ /// A render target's stencil: the texture its passes attach, made by the first
+ /// pass that needs one, and whether a clip plane armed in it outlives the pass
+ /// that wrote it. A fill zeroes the winding it counted before the next command
+@@ -3273,10 +3342,12 @@ struct TargetStencil {
+ 
+ fn create_stencil(device: &wgpu::Device, width: u32, height: u32, memoryless: bool) -> wgpu::Texture {
+     let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
++    diag::bump(4);
++    let t0 = std::time::Instant::now();
+     if memoryless {
+         usage |= wgpu::TextureUsages::TRANSIENT_ATTACHMENT;
+     }
+-    device.create_texture(&wgpu::TextureDescriptor {
++    let t = device.create_texture(&wgpu::TextureDescriptor {
+         label: Some("Stencil buffer"),
+         size: wgpu::Extent3d {
+             width,
+@@ -3286,10 +3357,16 @@ fn create_stencil(device: &wgpu::Device, width: u32, height: u32, memoryless: bo
+         mip_level_count: 1,
+         sample_count: 1,
+         dimension: wgpu::TextureDimension::D2,
+-        format: wgpu::TextureFormat::Stencil8,
++        format: diag::format(),
+         view_formats: &[],
+         usage,
+-    })
++    });
++    diag::add_ns(5, t0);
++    t
++}
++
++thread_local! {
++    static SHARED_ML: std::cell::RefCell<HashMap<(u32, u32, bool), wgpu::Texture>> = std::cell::RefCell::new(HashMap::new());
+ }
+ 
+ /// Whose stencil the current target's passes attach.
+@@ -3752,6 +3829,7 @@ impl<'a> RenderPassBuilder<'a> {
+             .as_ref()
+             .map(|(texture, ops)| (texture.create_view(&Default::default()), *ops));
+ 
++        let t_begin = std::time::Instant::now();
+         let mut rpass = self.frame.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+             label: None,
+             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+@@ -3767,13 +3845,18 @@ impl<'a> RenderPassBuilder<'a> {
+                 .as_ref()
+                 .map(|(view, ops)| wgpu::RenderPassDepthStencilAttachment {
+                     view,
+-                    depth_ops: None,
++                    // A combined format's depth is cleared and dropped with the pass, never loaded.
++                    depth_ops: diag::on(diag::D32S8).then_some(wgpu::Operations {
++                        load: wgpu::LoadOp::Clear(1.0),
++                        store: wgpu::StoreOp::Discard,
++                    }),
+                     stencil_ops: Some(*ops),
+                 }),
+             timestamp_writes: None,
+             occlusion_query_set: None,
+             multiview_mask: None,
+         });
++        diag::add_ns(7, t_begin);
+         rpass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+         rpass.set_index_buffer(self.fan_indices.slice(..), wgpu::IndexFormat::Uint32);
+         rpass.set_viewport(0., 0., self.viewport[0], self.viewport[1], 0., 0.);
+@@ -3791,20 +3874,24 @@ impl<'a> RenderPassBuilder<'a> {
+     /// tiler the stencil is neither read from memory nor written back.
+     fn stencil_for_pass(&mut self, full_clear: bool) -> Option<(wgpu::Texture, wgpu::Operations<u32>)> {
+         let (state, width, height, memoryless) = match &self.stencil_target {
+-            StencilTarget::None => return None,
++            StencilTarget::None => {
++                diag::bump(3);
++                return None;
++            }
+             StencilTarget::Screen => (
+                 &mut *self.screen_stencil,
+                 self.screen_view[0] as u32,
+                 self.screen_view[1] as u32,
+-                false,
++                diag::on(diag::SCREEN_ML) && self.memoryless_stencil,
+             ),
+             StencilTarget::Image(texture) => (
+                 self.stencil_buffer_for_textures.entry(texture.clone()).or_default(),
+                 texture.width(),
+                 texture.height(),
+-                self.memoryless_stencil,
++                self.memoryless_stencil && !diag::on(diag::BACKED),
+             ),
+         };
++        let is_screen = matches!(self.stencil_target, StencilTarget::Screen);
+         // Only a full raw clear loads a screen or image target with Clear.
+         // It drops a previous owner's clip even if this pass only attaches color.
+         if full_clear {
+@@ -3813,7 +3900,9 @@ impl<'a> RenderPassBuilder<'a> {
+         let armed = state.clip_armed;
+         let ahead = self.stencil_uses.get(self.command_index..).unwrap_or_default();
+         let (used, armed_at_end) = StencilUse::ahead(ahead, armed);
++        let used = used || (diag::on(diag::ATTACH_ALL) && !is_screen);
+         if !used {
++            diag::bump(3);
+             return None;
+         }
+         state.clip_armed = armed_at_end;
+@@ -3829,10 +3918,30 @@ impl<'a> RenderPassBuilder<'a> {
+             debug_assert!(!armed);
+             state.texture = None;
+         }
+-        let texture = state
+-            .texture
+-            .get_or_insert_with(|| create_stencil(&self.device, width, height, memoryless))
+-            .clone();
++        let texture = if !is_screen && !armed && !armed_at_end && diag::on(diag::SHARED) {
++            // One stencil per size and storage mode, kept across frames: nothing in it outlives the pass.
++            state.texture = None;
++            let device = &self.device;
++            SHARED_ML.with(|m| {
++                let mut m = m.borrow_mut();
++                let t = m
++                    .entry((width, height, memoryless))
++                    .or_insert_with(|| create_stencil(device, width, height, memoryless));
++                t.clone()
++            })
++        } else {
++            state
++                .texture
++                .get_or_insert_with(|| create_stencil(&self.device, width, height, memoryless))
++                .clone()
++        };
++        diag::bump(if is_screen {
++            2
++        } else if memoryless {
++            0
++        } else {
++            1
++        });
+         let ops = wgpu::Operations {
+             load: if armed {
+                 wgpu::LoadOp::Load

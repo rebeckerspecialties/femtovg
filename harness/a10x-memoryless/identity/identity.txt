@@ -1,0 +1,1 @@
+M4, dev crate at pr/464 + knobs, 148 corpus files x hd/z1/z4 = 444 frames: FVG_STENCIL=shared and backed,shared bit-identical to pr (frames deleted for disk)

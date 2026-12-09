@@ -1,0 +1,2 @@
+tag=probe mode=probe thermal_start=nominal lowpower=false
+rc=0 seconds=0.5 thermal_end=nominal

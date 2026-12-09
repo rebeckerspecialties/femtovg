@@ -1,0 +1,2 @@
+tag=x3spin mode=ab thermal_start=nominal lowpower=false
+rc=0 seconds=279.2 thermal_end=nominal
