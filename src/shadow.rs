@@ -640,7 +640,7 @@ fn shadow_passes_reuse_their_images() {
     );
     assert_eq!(canvas.transients.free.len(), 3);
     canvas.flush_to_output(());
-    assert_eq!(canvas.transients.images.len(), 0);
+    assert_eq!(canvas.transients.images.len(), 3, "kept for the next frame's shadows");
 }
 
 /// Past the depth limit the shape's own draw is dropped, and so is the

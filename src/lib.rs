@@ -439,7 +439,7 @@ pub struct Canvas<T: Renderer> {
     dist_tol: f32,
     gradients: GradientStore,
     // Layer backing stores, filter scratches and shadow coverage, reused
-    // within the frame and deleted at the flush; see `transient.rs`.
+    // within the frame and across flushes; see `transient.rs`.
     transients: TransientPool,
     filter_work: u64,
     filter_work_budget: u64,

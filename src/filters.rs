@@ -693,8 +693,9 @@ where
     /// a third of the source in all when both axes are halved) and its
     /// scratches at the blur's level, so peak transient memory is twice the
     /// source image, or three times across a blur - bounded regardless of
-    /// chain length or sigma either way. The scratches are freed at the next
-    /// flush. All color work is in unpremultiplied sRGB with output clamped
+    /// chain length or sigma either way. The scratches return to the pool
+    /// once the chain is recorded and stay pooled across the flush for the
+    /// next chains of that size. All color work is in unpremultiplied sRGB with output clamped
     /// to [0, 1] per pass, so an alpha-amplifying matrix feeding a blur
     /// cannot blow out later passes.
     ///

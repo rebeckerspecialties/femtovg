@@ -1134,16 +1134,179 @@ fn layer_bounds_follow_the_scissor() {
     // Two plain layers cost one transient each (their sizes differ, so no
     // reuse); the blurred layer costs its capture, the filtered target and
     // the blur scratch. All five are free again once their layers have
-    // ended, and the flush deletes them.
+    // ended, and the flush keeps them pooled for the next frame's layers of
+    // these sizes.
     assert_eq!(canvas.transients.images.len(), 5);
     assert_eq!(canvas.transients.free.len(), 5);
+    let bytes = canvas.transient_image_bytes();
     canvas.flush_to_output(());
-    assert_eq!(canvas.transients.images.len(), 0);
-    assert_eq!(canvas.transients.free.len(), 0);
-    assert_eq!(canvas.transient_image_bytes(), 0);
+    assert_eq!(canvas.transients.images.len(), 5);
+    assert_eq!(canvas.transients.free.len(), 5);
+    assert_eq!(canvas.transient_image_bytes(), bytes);
 
     // Unbalanced end_layer is ignored.
     canvas.end_layer();
+}
+
+/// A frame's released transients stay pooled across the flush: the next
+/// frame's layer of the same size takes the images the last one left
+/// instead of allocating, so an animation at one zoom creates no images
+/// after its first frame, and the pool holds exactly one frame's worth.
+#[test]
+fn retained_stores_back_the_next_frames_without_allocating() {
+    use crate::ImageFilter;
+    let renderer = RecordingRenderer::default();
+    let mut canvas = Canvas::new(renderer).unwrap();
+    canvas.set_size(320, 200, 1.0);
+    let blur = LayerEffects::new().with_filters(&[ImageFilter::gaussian_blur(2.0)]);
+    assert!(canvas.begin_layer(&blur));
+    canvas.end_layer();
+    let mut first: Vec<ImageId> = canvas.transients.images.clone();
+    first.sort();
+    assert_eq!(first.len(), 3, "capture, filtered target, one scratch");
+    let bytes = canvas.transient_image_bytes();
+    for frame in 1..4 {
+        canvas.flush_to_output(());
+        assert_eq!(canvas.transients.free.len(), 3, "frame {frame}: all three retained");
+        assert!(canvas.begin_layer(&blur));
+        assert!(
+            canvas.transients.free.is_empty(),
+            "frame {frame}: the layer takes exactly the retained set"
+        );
+        canvas.end_layer();
+        let mut again: Vec<ImageId> = canvas.transients.images.clone();
+        again.sort();
+        assert_eq!(again, first, "frame {frame}: the same images, none created");
+        assert_eq!(canvas.transient_image_bytes(), bytes);
+    }
+}
+
+/// A retained transient no frame takes lives through two idle frames and is
+/// deleted at the second one's flush: a layer drawn every other frame keeps
+/// its store, one drawn every third frame allocates it anew each time.
+#[test]
+fn a_retained_store_outlives_two_idle_frames_not_three() {
+    let renderer = RecordingRenderer::default();
+    let mut canvas = Canvas::new(renderer).unwrap();
+    canvas.set_size(256, 256, 1.0);
+    let bytes = 256 * 256 * 4;
+    let opacity = LayerEffects::new().with_opacity(0.5);
+    assert!(canvas.begin_layer(&opacity));
+    canvas.end_layer();
+    let store = canvas.transients.images[0];
+    canvas.flush_to_output(()); // ends the frame that drew it
+    assert_eq!(canvas.transient_image_bytes(), bytes);
+    canvas.flush_to_output(()); // one idle frame
+    assert_eq!(
+        canvas.transient_image_bytes(),
+        bytes,
+        "kept through the first idle frame"
+    );
+    canvas.flush_to_output(()); // two idle frames
+    assert_eq!(
+        canvas.transient_image_bytes(),
+        0,
+        "deleted at the second idle frame's flush"
+    );
+    assert!(canvas.transients.images.is_empty());
+    assert!(canvas.images.info(store).is_none(), "the image itself is gone");
+
+    // Every other frame: the idle frame between two draws keeps the store.
+    assert!(canvas.begin_layer(&opacity));
+    canvas.end_layer();
+    let store = canvas.transients.images[0];
+    for _ in 0..3 {
+        canvas.flush_to_output(());
+        canvas.flush_to_output(());
+        assert!(canvas.begin_layer(&opacity));
+        assert_eq!(
+            canvas.layers.last().unwrap().image,
+            Some(store),
+            "the retained store, not a new one"
+        );
+        canvas.end_layer();
+    }
+    assert_eq!(canvas.transients.images.len(), 1);
+}
+
+/// Retention never costs a layer its admission: under a budget of one store,
+/// a frame whose layer needs another size than the last frame's evicts the
+/// retained store and captures. Only images no command of this frame reads
+/// are evicted, so a store this frame drew through stays, and a third size
+/// is refused as it always was.
+#[test]
+fn a_fresh_store_evicts_retained_ones_the_frame_has_not_touched() {
+    let renderer = RecordingRenderer::default();
+    let mut canvas = Canvas::new(renderer).unwrap();
+    canvas.set_size(256, 256, 1.0);
+    let opacity = LayerEffects::new().with_opacity(0.5);
+    canvas.set_transient_image_budget(256 * 256 * 4);
+    assert!(canvas.begin_layer(&opacity));
+    canvas.end_layer();
+    canvas.flush_to_output(());
+    assert_eq!(canvas.transients.images.len(), 1);
+
+    canvas.save();
+    canvas.scissor(0.0, 0.0, 100.0, 100.0);
+    assert!(canvas.begin_layer(&opacity), "the retained store makes room");
+    assert_eq!(
+        canvas.transients.images.len(),
+        1,
+        "evicted, not kept beside the new store"
+    );
+    assert_eq!(canvas.transient_image_bytes(), 128 * 128 * 4);
+    canvas.end_layer();
+    canvas.restore();
+
+    canvas.save();
+    canvas.scissor(0.0, 0.0, 200.0, 200.0);
+    assert!(
+        !canvas.begin_layer(&opacity),
+        "the 128 px store's composite is pending: it cannot go, and a third store does not fit"
+    );
+    canvas.end_layer();
+    canvas.restore();
+    assert_eq!(canvas.transients.images.len(), 1);
+}
+
+/// A budget lowered between frames is enforced at the next acquire and at
+/// the flush, by evicting retained images least recently used first, so a
+/// platform that tightens its budget at runtime sees the pool shrink to it
+/// without a frame of pass-throughs.
+#[test]
+fn lowering_the_budget_evicts_retained_stores() {
+    let renderer = RecordingRenderer::default();
+    let mut canvas = Canvas::new(renderer).unwrap();
+    canvas.set_size(256, 256, 1.0);
+    let large = 256 * 256 * 4;
+    let small = 128 * 128 * 4;
+    let opacity = LayerEffects::new().with_opacity(0.5);
+    assert!(canvas.begin_layer(&opacity));
+    canvas.end_layer();
+    canvas.save();
+    canvas.scissor(0.0, 0.0, 100.0, 100.0);
+    assert!(canvas.begin_layer(&opacity));
+    canvas.end_layer();
+    canvas.restore();
+    canvas.flush_to_output(());
+    assert_eq!(canvas.transient_image_bytes(), large + small);
+
+    // The next frame reuses the large store and the acquire trims the rest.
+    canvas.set_transient_image_budget(large);
+    assert!(canvas.begin_layer(&opacity));
+    assert_eq!(
+        canvas.transient_image_bytes(),
+        large,
+        "the small store went, the large one is in use"
+    );
+    canvas.end_layer();
+    canvas.flush_to_output(());
+
+    // Lowered below what is retained, the flush itself trims.
+    canvas.set_transient_image_budget(small);
+    canvas.flush_to_output(());
+    assert_eq!(canvas.transient_image_bytes(), 0);
+    assert!(canvas.transients.images.is_empty());
 }
 
 /// Sibling layers share backing stores: a layer's images return to the pool
@@ -1186,11 +1349,11 @@ fn sibling_layers_reuse_backing_stores() {
     assert_eq!(canvas.transients.images.len(), 2 + 3);
     assert_eq!(canvas.transient_image_bytes(), 2 * bytes + 3 * padded);
 
-    // Everything is free between layers, nothing after the flush.
+    // Everything is free between layers, and stays pooled across the flush.
     assert_eq!(canvas.transients.free.len(), 5);
     canvas.flush_to_output(());
-    assert_eq!(canvas.transients.images.len(), 0);
-    assert_eq!(canvas.transient_image_bytes(), 0);
+    assert_eq!(canvas.transients.images.len(), 5);
+    assert_eq!(canvas.transient_image_bytes(), 2 * bytes + 3 * padded);
 }
 
 /// One capture-sized slice stays available after a layer reserves its effect
@@ -1391,10 +1554,16 @@ fn a_blending_layer_reserves_its_backdrop_scratch() {
     for (filters, images) in [(vec![blend], 3), (vec![ImageFilter::brightness(2.0), blend], 4)] {
         let effects = LayerEffects::new().with_filters(&filters);
         assert!(canvas.begin_layer(&effects));
-        assert_eq!(canvas.transients.images.len(), images, "{filters:?}");
-        assert_eq!(canvas.transients.free.len(), 0, "{filters:?}: all held");
+        // Earlier cases' images stay pooled across the flush; count what
+        // this layer holds.
+        let held = canvas.transients.images.len() - canvas.transients.free.len();
+        assert_eq!(held, images, "{filters:?}: all held");
         canvas.end_layer();
-        assert_eq!(canvas.transients.free.len(), images, "{filters:?}: all returned");
+        assert_eq!(
+            canvas.transients.free.len(),
+            canvas.transients.images.len(),
+            "{filters:?}: all returned"
+        );
         canvas.flush_to_output(());
     }
 
@@ -1406,7 +1575,8 @@ fn a_blending_layer_reserves_its_backdrop_scratch() {
         canvas.layers.last().unwrap().filter_images.is_none(),
         "no chain images without a backdrop to blend"
     );
-    assert_eq!(canvas.transients.images.len(), 1, "the capture only");
+    let held = canvas.transients.images.len() - canvas.transients.free.len();
+    assert_eq!(held, 1, "the capture only");
     canvas.end_layer();
 }
 
@@ -1426,7 +1596,8 @@ fn a_blend_mode_layer_reserves_its_backdrop_and_result() {
     let brightness = [ImageFilter::brightness(2.0)];
     let blur = [ImageFilter::gaussian_blur(2.0)];
     let two_matrices = [ImageFilter::brightness(2.0), ImageFilter::invert(1.0)];
-    // The pool only grows: cases in order of what they hold. A brightness
+    // Earlier cases' images stay pooled across the flush, so each case
+    // counts the images its layer holds. A brightness
     // pass leaves its result reading without FLIP_Y, so its blend lands in
     // the capture; a blur (two draws) and two matrices leave it reading
     // through FLIP_Y, so the blend takes a plain result - beside the chain's
@@ -1455,10 +1626,14 @@ fn a_blend_mode_layer_reserves_its_backdrop_and_result() {
     for (effects, images) in cases {
         canvas.set_render_target(RenderTarget::Image(target));
         assert!(canvas.begin_layer(&effects));
-        assert_eq!(canvas.transients.images.len(), images, "{effects:?}");
-        assert_eq!(canvas.transients.free.len(), 0, "{effects:?}: all held");
+        let held = canvas.transients.images.len() - canvas.transients.free.len();
+        assert_eq!(held, images, "{effects:?}: all held");
         canvas.end_layer();
-        assert_eq!(canvas.transients.free.len(), images, "{effects:?}: all returned");
+        assert_eq!(
+            canvas.transients.free.len(),
+            canvas.transients.images.len(),
+            "{effects:?}: all returned"
+        );
         canvas.set_render_target(RenderTarget::Screen);
         canvas.flush_to_output(());
     }
@@ -2119,7 +2294,11 @@ fn masked_siblings_reuse_mask_transients() {
         "four masked siblings, one set of images"
     );
     canvas.flush_to_output(());
-    assert_eq!(canvas.transients.images.len(), 0);
+    assert_eq!(
+        canvas.transients.images.len(),
+        3,
+        "kept for the next frame's masked layers"
+    );
 }
 
 /// A reset or a resize inside a masked layer returns everything the layer

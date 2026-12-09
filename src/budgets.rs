@@ -269,6 +269,8 @@ where
     /// Returns the backend-estimated bytes charged to the transient budget,
     /// including conservative attachment and blur-scratch reservations. This
     /// is an admission estimate, not a renderer-wide live-allocation counter.
+    /// Released images stay pooled across the flush for the next frames, so
+    /// this counts what recent frames left alongside what this one holds.
     pub fn transient_image_bytes(&self) -> usize {
         self.transients.bytes()
     }
@@ -276,7 +278,10 @@ where
     /// Caps the estimated cost admitted for transient layer, filter, mask, and
     /// shadow images. The default is 128 MiB. Work that does not fit degrades
     /// as documented by the operation. Smaller targets should set a
-    /// platform-appropriate value.
+    /// platform-appropriate value. Images released by earlier frames count
+    /// against the cap and are evicted, least recently used first, when a
+    /// frame needs the room; one no frame took for two frames is deleted at
+    /// the flush regardless.
     pub fn set_transient_image_budget(&mut self, bytes: usize) {
         self.transients.set_budget(bytes);
     }
@@ -300,14 +305,15 @@ where
         self.filter_work = self.filter_work.saturating_sub(work);
     }
 
-    /// Deletes the frame's transient images, except those of layers still
-    /// open across the flush: a layer's draws so far already live in its
-    /// capture and the ones still to come must land in the same image, and
-    /// its effects draw at `end_layer` through the images reserved for them
-    /// with it.
+    /// Ends the frame for the transient pool: the frame's released images
+    /// stay pooled for the next frames, stale ones are deleted (see
+    /// `transient.rs`), and the images of layers still open across the flush
+    /// stay held: a layer's draws so far already live in its capture and the
+    /// ones still to come must land in the same image, and its effects draw
+    /// at `end_layer` through the images reserved for them with it.
     pub(crate) fn release_transient_images(&mut self) {
         let held: Vec<ImageId> = self.layers.iter().flat_map(LayerRecord::images).collect();
-        self.transients.release_all(&mut self.images, &mut self.renderer, &held);
+        self.transients.end_frame(&mut self.images, &mut self.renderer, &held);
     }
 
     pub(crate) fn release_pending_images(&mut self) {
