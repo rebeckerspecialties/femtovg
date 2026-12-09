@@ -108,21 +108,10 @@ vec4 renderTurbulence() {
     return vec4(c.rgb * c.a, c.a);
 }
 
-// The sRGB transfer curve (IEC 61966-2-1) on unpremultiplied color, alpha
-// untouched: frag[0].x > 0.5 converts linearRGB to sRGB, otherwise the reverse.
+// The sRGB transfer curve as a pass (see transferColor): frag[0].x > 0.5
+// converts linearRGB to sRGB, otherwise the reverse.
 vec4 renderTransfer() {
-    vec4 c = texture2D(tex, fpos.xy / extent);
-    if (c.a > 0.0) {
-        c.rgb /= c.a;
-    }
-    vec3 x = clamp(c.rgb, 0.0, 1.0);
-    vec3 y;
-    if (frag[0].x > 0.5) {
-        y = mix(x * 12.92, 1.055 * pow(x, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, x));
-    } else {
-        y = mix(x / 12.92, pow((x + 0.055) / 1.055, vec3(2.4)), step(0.04045, x));
-    }
-    return vec4(y * c.a, c.a);
+    return transferColor(texture2D(tex, fpos.xy / extent), frag[0].x > 0.5);
 }
 
 
@@ -244,6 +233,12 @@ vec4 renderBlend() {
     vec2 buv = frag[0].y > 0.5 ? vec2(uv.x, 1.0 - uv.y) : uv;
     vec4 src = texture2D(tex, uv) * frag[0].z;
     vec4 bd = texture2D(glyphtex, buv);
+    // Mode 16, plus-lighter, adds premultiplied color and alpha; it has no
+    // blend function. Layers composite it with CompositeOperation::Lighter
+    // instead of this pass, so it never asks for a contribution.
+    if (int(frag[0].x) == 16) {
+        return min(src + bd, vec4(1.0));
+    }
     vec3 cs = src.rgb;
     if (src.a > 0.0) {
         cs = src.rgb / src.a;

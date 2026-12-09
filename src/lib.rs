@@ -23,7 +23,7 @@ extern crate serde;
 #[cfg(feature = "textlayout")]
 use std::ops::Range;
 use std::{
-    cell::RefCell,
+    cell::{RefCell, RefMut},
     collections::{HashMap, HashSet},
     path::Path as FilePath,
     rc::Rc,
@@ -70,7 +70,7 @@ pub use layers::{LayerEffects, MaskKind};
 mod turbulence;
 
 mod color;
-pub use color::Color;
+pub use color::{Color, ColorSpace};
 
 pub mod renderer;
 pub use renderer::{RenderTarget, Renderer};
@@ -84,11 +84,11 @@ use geometry::*;
 mod paint;
 pub use paint::Paint;
 pub use paint::TextDecoration;
-use paint::{GlyphTexture, PaintFlavor, StrokeSettings};
+use paint::{GlyphTexture, PaintFlavor, StrokeSettings, Transfer};
 use renderer::{BlendPass, Fused};
 
 mod path;
-use path::Convexity;
+use path::PathCache;
 pub use path::{Path, PathIter, Solidity, Verb};
 
 mod gradient_store;
@@ -285,6 +285,23 @@ impl Scissor {
         ))
     }
 
+    /// The device rect outside which the scissor's coverage is zero: its
+    /// corners under any transform, a fringe of `fringe_width` out. `None`
+    /// when it clips nothing, which [`Params`] takes an extent below -0.5 for.
+    fn reach(&self, fringe_width: f32) -> Option<Bounds> {
+        let extent = self.extent.filter(|&[x, y]| x >= -0.5 && y >= -0.5)?;
+        let [x, y] = extent.map(|v| v.max(0.0));
+        let corners = Bounds::from_points(
+            [[-x, -y], [x, -y], [x, y], [-x, y]].map(|[x, y]| self.transform.transform_point(x, y)),
+        );
+        Some(Bounds {
+            minx: corners.minx - fringe_width,
+            miny: corners.miny - fringe_width,
+            maxx: corners.maxx + fringe_width,
+            maxy: corners.maxy + fringe_width,
+        })
+    }
+
     /// The scissor's device-space rect for sizing a layer's store: like
     /// [`as_rect`](Self::as_rect) but tolerating an axis-aligned scale, which
     /// every canvas drawn under a device-pixel ratio or a zoom carries. A
@@ -442,6 +459,8 @@ pub struct Canvas<T: Renderer> {
     clip_planes: HashMap<RenderTarget, ClipPlaneState>,
     // The coverage masks of the clips that are no box.
     clip_masks: ClipMasks,
+    // The coverage masks of thin fills.
+    fill_masks: FillMasks,
     // The scissor and clip shape the last draw met, as the boxes they make.
     last_clip_boxes: Option<ClipBoxes>,
     // Whether the last draw carried a clip shape: the shader variant the
@@ -483,6 +502,18 @@ impl<T> Canvas<T>
 where
     T: Renderer,
 {
+    /// The renderer this canvas draws with, for backend-specific settings
+    /// and diagnostics such as `WGPURenderer::set_submission_slicing` and
+    /// `WGPURenderer::last_frame_slices`.
+    pub fn renderer(&self) -> &T {
+        &self.renderer
+    }
+
+    /// The renderer this canvas draws with, mutably; see [`Self::renderer`].
+    pub fn renderer_mut(&mut self) -> &mut T {
+        &mut self.renderer
+    }
+
     /// Creates a new canvas.
     pub fn new(renderer: T) -> Result<Self, ErrorKind> {
         let text_context = Rc::new(RefCell::new(TextContextImpl::default()));
@@ -517,6 +548,7 @@ where
             clip_stack: Vec::new(),
             clip_planes: HashMap::new(),
             clip_masks: ClipMasks::default(),
+            fill_masks: FillMasks::default(),
             last_clip_boxes: None,
             shape_carried: false,
         };
@@ -561,6 +593,7 @@ where
             clip_stack: Vec::new(),
             clip_planes: HashMap::new(),
             clip_masks: ClipMasks::default(),
+            fill_masks: FillMasks::default(),
             last_clip_boxes: None,
             shape_carried: false,
         };
@@ -683,6 +716,7 @@ where
     ///
     /// Call this at the end of each frame.
     pub fn flush_to_output(&mut self, output: impl Into<T::RenderOutput>) -> T::CommandBuffer {
+        self.upload_fill_masks();
         let command_buffer = self.renderer.render(
             output,
             &mut self.images,
@@ -691,6 +725,9 @@ where
         );
         self.verts.clear();
         for image in self.clip_masks.end_frame() {
+            self.images.remove(&mut self.renderer, image);
+        }
+        for image in self.fill_masks.end_frame() {
             self.images.remove(&mut self.renderer, image);
         }
         self.release_pending_images();
@@ -860,8 +897,9 @@ where
         }
         let mut cmd = cmd;
         // Stencil bookkeeping commands and target switches carry no fragments
-        // to gate; clear_rect is a raw clear that neither backend clips; a
-        // filter pass draws into its own target image, not the clipped one.
+        // to gate; clear_rect is a raw write that neither backend clips; a
+        // filter pass or a blur's first draw writes its own target image,
+        // not the clipped one.
         if !matches!(
             cmd.cmd_type,
             CommandType::ClipFill
@@ -869,6 +907,7 @@ where
                 | CommandType::SetRenderTarget(_)
                 | CommandType::ClearRect { .. }
                 | CommandType::RenderFilteredImage { .. }
+                | CommandType::StartBlur { .. }
         ) {
             cmd.clip_active = self.clip_active();
         }
@@ -902,6 +941,9 @@ where
     /// It is necessary to call `[Self::delete_image`] to free femtovg specific
     /// book-keeping data structures, the underlying backend-specific texture memory
     /// will not be freed. It is the caller's responsible to delete it.
+    ///
+    /// With the OpenGL renderer, the texture must belong to the same OpenGL context,
+    /// or in the browser, the same WebGL context as the canvas that the renderer draws into.
     pub fn create_image_from_native_texture(
         &mut self,
         texture: T::NativeTexture,
@@ -933,9 +975,9 @@ where
     ) -> Result<ImageId, ErrorKind> {
         let src = src.into();
         let size = src.dimensions();
-        let id = self.create_image_empty(size.width, size.height, src.format(), flags)?;
-        self.images.update(&mut self.renderer, id, src, 0, 0)?;
-        Ok(id)
+        // Renderers that override `alloc_image_with` create the texture with the pixels, saving an upload.
+        let info = ImageInfo::new(flags, size.width, size.height, src.format());
+        self.images.alloc_from(&mut self.renderer, info, src)
     }
 
     /// Returns the native texture of an image given its ID.
@@ -1258,13 +1300,25 @@ where
 
     /// Fills the provided Path with the specified Paint.
     pub fn fill_path(&mut self, path: &Path, paint: &Paint) {
-        self.fill_path_internal(path, &paint.flavor, paint.shape_anti_alias, paint.fill_rule);
+        self.fill_path_internal(path, None, &paint.flavor, paint.shape_anti_alias, paint.fill_rule);
     }
 
-    fn fill_path_internal(&mut self, path: &Path, paint_flavor: &PaintFlavor, anti_alias: bool, fill_rule: FillRule) {
+    /// Fills `path` with its points mapped through `path_transform` and then
+    /// through the current transform. The paint's coordinates are mapped
+    /// through the current transform only. `render_direct()` passes the
+    /// transform that places a glyph's outline in its run.
+    fn fill_path_internal(
+        &mut self,
+        path: &Path,
+        path_transform: Option<&Transform2D>,
+        paint_flavor: &PaintFlavor,
+        anti_alias: bool,
+        fill_rule: FillRule,
+    ) {
         self.reconcile_current_clip_plane();
         let mut paint_flavor = paint_flavor.clone();
-        let transform = self.state().transform;
+        let paint_transform = self.state().transform;
+        let transform = path_transform.map_or(paint_transform, |t| *t * paint_transform);
 
         let canvas_width = self.width();
         let canvas_height = self.height();
@@ -1286,20 +1340,19 @@ where
                 let path = path.clone();
                 let shadow_flavor = paint_flavor.clone();
                 self.render_shadow(bounds, move |canvas| {
-                    canvas.fill_path_internal(&path, &shadow_flavor, anti_alias, fill_rule);
+                    canvas.fill_path_internal(&path, path_transform, &shadow_flavor, anti_alias, fill_rule);
                 });
             }
         }
 
         // The path cache saves a flattened and transformed version of the path.
-        let shared;
-        let mut path_cache = path.cache(&transform, self.tess_tol, self.dist_tol);
+        let bounds = path.cache(&transform, self.tess_tol, self.dist_tol).bounds;
 
         // Early out if path is outside the canvas bounds
-        if path_cache.bounds.maxx < 0.0
-            || path_cache.bounds.minx > canvas_width as f32
-            || path_cache.bounds.maxy < 0.0
-            || path_cache.bounds.miny > canvas_height as f32
+        if bounds.maxx < 0.0
+            || bounds.minx > canvas_width as f32
+            || bounds.maxy < 0.0
+            || bounds.miny > canvas_height as f32
         {
             return;
         }
@@ -1307,30 +1360,28 @@ where
         // Apply global alpha
         paint_flavor.mul_alpha(self.state().alpha);
 
-        let (clip, rect) = self.fill_clip(
-            || path_cache.bounds,
-            Some((&path_cache, 0.0)),
-            anti_alias.then_some((path, &transform)),
-        );
-        // An upright rect under an upright clip shape is filled as the rect
-        // the two share, or as the shape it covers: an edge they have in
-        // common is antialiased once, by the rect's fringe or by the shape.
-        let (rect, fringed) = match rect {
-            Some(RectFill::Shared(rect)) => (Some(rect), anti_alias),
-            Some(RectFill::Covered(rect)) => (Some(rect), false),
-            None => (None, anti_alias),
-        };
-        if let Some(rect) = rect {
-            drop(path_cache);
-            shared = rect.path();
-            path_cache = shared.cache(&rect.frame, self.tess_tol, self.dist_tol);
+        // A thin fill, which the fringe would over-ink, is drawn through a
+        // coverage mask instead, unless its operation changes
+        // what coverage does not reach: it would change the whole quad.
+        if anti_alias && self.fill_masks.enabled() && self.state().composite_operation.takes_coverage() {
+            let mut path_cache = path.cache(&transform, self.tess_tol, self.dist_tol);
+            if (bounds.maxx - bounds.minx) * (bounds.maxy - bounds.miny) <= THIN_FILL_SPAN
+                && clip::is_thin(path_cache.mean_width(fill_rule))
+                && self.fill_through_mask(
+                    path,
+                    &mut path_cache,
+                    &transform,
+                    &paint_transform,
+                    &paint_flavor,
+                    fill_rule,
+                )
+            {
+                return;
+            }
         }
 
-        // Calculate fill vertices.
-        // expand_fill will fill path_cache.contours[].{stroke, fill} with vertex data for the GPU
-        // fringe_with is the size of the strip of triangles generated at the path border used for AA
-        let fringe_width = if fringed { self.fringe_width } else { 0.0 };
-        path_cache.expand_fill(fringe_width, LineJoin::Miter, 2.4, fill_rule);
+        let mut shared = None;
+        let (clip, path_cache, fringe_width) = self.fill_outline(path, &transform, anti_alias, fill_rule, &mut shared);
 
         // Detect if this path fill is in fact just an unclipped image copy
 
@@ -1344,19 +1395,19 @@ where
             !self.clip_active() && clip.shape.is_none() && clip.mask.is_none(),
         ) {
             if scissor_rect.contains_rect(&path_rect) {
-                self.render_unclipped_image_blit(&path_rect, &transform, &paint_flavor);
+                self.render_unclipped_image_blit(&path_rect, &paint_transform, &paint_flavor);
             } else if let Some(intersection) = path_rect.intersection(&scissor_rect) {
-                self.render_unclipped_image_blit(&intersection, &transform, &paint_flavor);
+                self.render_unclipped_image_blit(&intersection, &paint_transform, &paint_flavor);
             }
 
             return;
         }
 
         // GPU uniforms
-        let flavor = if path_cache.contours.len() == 1 && path_cache.contours[0].convexity == Convexity::Convex {
+        let flavor = if path_cache.is_convex() {
             let params = Params::new(
                 &self.images,
-                &transform,
+                &paint_transform,
                 &paint_flavor,
                 &GlyphTexture::default(),
                 &clip.scissor,
@@ -1368,11 +1419,11 @@ where
 
             CommandType::ConvexFill { params }
         } else {
-            let stencil_params = Params::stencil();
+            let stencil_params = Params::stencil().with_hard_clip_mask(&clip);
 
             let fill_params = Params::new(
                 &self.images,
-                &transform,
+                &paint_transform,
                 &paint_flavor,
                 &GlyphTexture::default(),
                 &clip.scissor,
@@ -1402,6 +1453,51 @@ where
                 .ok();
         }
 
+        self.push_fill(&mut cmd, &path_cache, fringe_width);
+        self.append_cmd(cmd);
+    }
+
+    /// Expands a fill of `path` under `transform` into its fans and fringes.
+    /// Returns what clips the fill, the expanded outline and the fringe's width.
+    /// The outline is the path, or the rect it shares with the clip, kept in `shared`.
+    fn fill_outline<'a>(
+        &mut self,
+        path: &'a Path,
+        transform: &Transform2D,
+        anti_alias: bool,
+        fill_rule: FillRule,
+        shared: &'a mut Option<Path>,
+    ) -> (DrawClip, RefMut<'a, PathCache>, f32) {
+        let mut path_cache = path.cache(transform, self.tess_tol, self.dist_tol);
+        let (clip, rect) = self.fill_clip(
+            || path_cache.bounds,
+            Some((&path_cache, 0.0)),
+            anti_alias.then_some((path, transform)),
+        );
+        // An upright rect under an upright clip shape is filled as the rect
+        // the two share, or as the shape it covers: an edge they have in
+        // common is antialiased once, by the rect's fringe or by the shape.
+        let (rect, fringed) = match rect {
+            Some(RectFill::Shared(rect)) => (Some(rect), anti_alias),
+            Some(RectFill::Covered(rect)) => (Some(rect), false),
+            None => (None, anti_alias),
+        };
+        if let Some(rect) = rect {
+            drop(path_cache);
+            path_cache = shared
+                .insert(rect.path())
+                .cache(&rect.frame, self.tess_tol, self.dist_tol);
+        }
+
+        let fringe_width = if fringed { self.fringe_width } else { 0.0 };
+        path_cache.expand_fill(fringe_width, LineJoin::Miter, 2.4, fill_rule);
+        (clip, path_cache, fringe_width)
+    }
+
+    /// Pushes the vertices of `path_cache`'s fill, expanded with a fringe of
+    /// `fringe_width`, as `cmd`'s drawables, and for a concave fill the
+    /// quad covering it.
+    fn push_fill(&mut self, cmd: &mut Command, path_cache: &PathCache, fringe_width: f32) {
         // All verts from all shapes are kept in a single buffer here in the canvas.
         // Drawable struct is used to describe the range of vertices each draw call will operate on
         let mut offset = self.verts.len();
@@ -1443,7 +1539,7 @@ where
             cmd.drawables.push(drawable);
         }
 
-        if let CommandType::ConcaveFill { .. } = cmd.cmd_type {
+        if !path_cache.is_convex() {
             // Concave shapes are first filled by writing to a stencil buffer and then drawing a quad
             // over the shape area with stencil test enabled to produce the final fill. These are
             // the verts needed for the covering quad
@@ -1474,25 +1570,31 @@ where
 
             cmd.triangles_verts = Some((offset, 4));
         }
-
-        self.append_cmd(cmd);
     }
 
     /// Strokes the provided Path with the specified Paint.
     pub fn stroke_path(&mut self, path: &Path, paint: &Paint) {
-        self.stroke_path_internal(path, &paint.flavor, paint.shape_anti_alias, &paint.stroke);
+        self.stroke_path_internal(path, None, &paint.flavor, paint.shape_anti_alias, &paint.stroke);
     }
 
+    /// Strokes `path` with its points mapped through `path_transform` and then
+    /// through the current transform. The paint's coordinates are mapped
+    /// through the current transform only, as in
+    /// [`fill_path_internal`](Self::fill_path_internal). The line width
+    /// and the dash lengths of `stroke` are in the path's own coordinates, so
+    /// both transforms scale them.
     fn stroke_path_internal(
         &mut self,
         path: &Path,
+        path_transform: Option<&Transform2D>,
         paint_flavor: &PaintFlavor,
         anti_alias: bool,
         stroke: &StrokeSettings,
     ) {
         self.reconcile_current_clip_plane();
         let mut paint_flavor = paint_flavor.clone();
-        let transform = self.state().transform;
+        let paint_transform = self.state().transform;
+        let transform = path_transform.map_or(paint_transform, |t| *t * paint_transform);
 
         if !stroke.line_dash.is_empty() {
             let dashed_path = path.dashed_with_tolerance(&stroke.line_dash, stroke.line_dash_offset, self.tess_tol);
@@ -1503,7 +1605,7 @@ where
             let mut solid_stroke = stroke.clone();
             solid_stroke.line_dash.clear();
             solid_stroke.line_dash_offset = 0.0;
-            self.stroke_path_internal(&dashed_path, &paint_flavor, anti_alias, &solid_stroke);
+            self.stroke_path_internal(&dashed_path, path_transform, &paint_flavor, anti_alias, &solid_stroke);
             return;
         }
 
@@ -1533,7 +1635,7 @@ where
                 let stroke = stroke.clone();
                 let shadow_flavor = paint_flavor.clone();
                 self.render_shadow(bounds, move |canvas| {
-                    canvas.stroke_path_internal(&path, &shadow_flavor, anti_alias, &stroke);
+                    canvas.stroke_path_internal(&path, path_transform, &shadow_flavor, anti_alias, &stroke);
                 });
             }
         }
@@ -1587,21 +1689,13 @@ where
 
         // Calculate stroke vertices.
         // expand_stroke will fill path_cache.contours[].stroke with vertex data for the GPU
-        let fringe_with = if anti_alias { self.fringe_width } else { 0.0 };
-        path_cache.expand_stroke(
-            line_width * 0.5,
-            fringe_with,
-            stroke.line_cap_start,
-            stroke.line_cap_end,
-            stroke.line_join,
-            stroke.miter_limit,
-            self.tess_tol,
-        );
+        let fringe_width = if anti_alias { self.fringe_width } else { 0.0 };
+        let needs_stencil = path_cache.expand_stroke(stroke, line_width, fringe_width, self.tess_tol);
 
         // GPU uniforms
         let params = Params::new(
             &self.images,
-            &transform,
+            &paint_transform,
             &paint_flavor,
             &GlyphTexture::default(),
             &clip.scissor,
@@ -1611,10 +1705,10 @@ where
         )
         .with_clip(&clip);
 
-        let flavor = if stroke.stencil_strokes {
+        let flavor = if needs_stencil {
             let params2 = Params::new(
                 &self.images,
-                &transform,
+                &paint_transform,
                 &paint_flavor,
                 &GlyphTexture::default(),
                 &clip.scissor,
@@ -1927,6 +2021,9 @@ where
 
     /// Dispatch an explicit set of `GlyphDrawCommands` to the renderer. Use this only if you are
     /// using a custom font rasterizer/layout.
+    ///
+    /// The images of [`GlyphDrawCommands::color_glyphs`] must hold premultiplied alpha, and are
+    /// drawn with `paint`'s opacity and the canvas's global alpha.
     pub fn draw_glyph_commands(&mut self, draw_commands: GlyphDrawCommands, paint: &Paint) {
         let transform = self.state().transform;
         let create_vertices = |quads: &Vec<text::Quad>| {
@@ -2091,8 +2188,8 @@ where
             if self.shadow_could_be_visible(device) {
                 let text = text.to_owned();
                 // Draw the text with its *real* paint so the shadow is built from
-                // the glyphs' true coverage/alpha; render_shadow recolors it by the
-                // shadow color while preserving that alpha.
+                // the glyphs' true coverage/alpha; render_shadow keeps that alpha
+                // and colours it by the shadow color after the blur.
                 let shadow_paint = paint.clone();
                 self.render_shadow(device, move |canvas| {
                     let _ = canvas.draw_text(x, y, &text, &shadow_paint, render_mode);
@@ -2101,9 +2198,8 @@ where
         }
 
         // The run-level shadow above is the only shadow this text should cast.
-        // Glyph runs that fall back to outline rendering are drawn through
-        // fill/stroke_path_internal, whose own shadow hooks would otherwise add a
-        // second shadow per glyph on top of it — so suppress shadows while the
+        // draw_glyph_run casts its own shadow for each glyph run, which would
+        // otherwise add a second shadow on top of it — so suppress shadows while the
         // actual glyphs are drawn, restoring afterwards (also on error).
         let saved_shadow_color = self.state().shadow_color;
         self.state_mut().shadow_color = Color::rgbaf(0.0, 0.0, 0.0, 0.0);
@@ -2273,6 +2369,15 @@ where
 
         let font_face = font.face_ref_with_normalized_coords(normalized_coords);
 
+        // The color that color glyph layers marked "use the text's color" are drawn in. Only a
+        // plain color paint has one.
+        let foreground = match paint.flavor {
+            PaintFlavor::Color(color) => {
+                Some([color.r, color.g, color.b].map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8))
+            }
+            _ => None,
+        };
+
         // TODO: create on demand
 
         let mut color_glyphs = Vec::new();
@@ -2280,9 +2385,10 @@ where
         let glyphs_it = glyphs.into_iter();
         let non_color_glyphs = glyphs_it
             .filter(|glyph| {
-                if font
-                    .glyph(&font_face, glyph.glyph_id, normalized_coords)
-                    .is_some_and(|glyph| glyph.path.is_none())
+                // Drawn as outlines, a glyph of color layers would show only its own outline, which
+                // is usually empty. So it is drawn as an image like a bitmap glyph.
+                if font.is_bitmap_glyph(&font_face, glyph.glyph_id, normalized_coords)
+                    || (need_direct_rendering && font.has_color_layers(glyph.glyph_id))
                 {
                     color_glyphs.push(glyph.clone());
 
@@ -2292,6 +2398,43 @@ where
                 }
             })
             .collect::<Vec<_>>();
+
+        // Cast one shadow for the whole run, as draw_text() does. Its bounds are the union of the
+        // glyphs' boxes in user space, for atlas and outline glyphs alike. render_shadow() turns
+        // shadows off while it draws the run again into the shadow's coverage image.
+        if self.shadow_enabled() {
+            let scale = font.scale(paint.text.font_size);
+            // The same slack for antialiased edges as draw_text(), and half the stroke width.
+            let mut margin = paint.text.font_size * 0.2;
+            if render_mode == RenderMode::Stroke {
+                margin += paint.stroke.line_width / 2.0;
+            }
+            let transform = self.state().transform;
+            let device = Bounds::from_points(
+                non_color_glyphs
+                    .iter()
+                    .chain(&color_glyphs)
+                    .filter_map(|glyph| {
+                        let glyph_data = font.glyph(&font_face, glyph.glyph_id, normalized_coords)?;
+                        let metrics = &glyph_data.metrics;
+                        let x0 = glyph.x + metrics.bearing_x * scale - margin;
+                        let y0 = glyph.y - metrics.bearing_y * scale - margin;
+                        let x1 = glyph.x + (metrics.bearing_x + metrics.width) * scale + margin;
+                        let y1 = glyph.y + (metrics.height - metrics.bearing_y) * scale + margin;
+                        Some([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+                    })
+                    .flatten()
+                    .map(|(x, y)| transform.transform_point(x, y)),
+            );
+
+            // Bounds without a glyph are empty and cannot be visible.
+            if self.shadow_could_be_visible(device) {
+                self.render_shadow(device, |canvas| {
+                    let glyphs = non_color_glyphs.iter().chain(&color_glyphs).cloned();
+                    let _ = canvas.draw_glyph_run(glyphs, paint, font_id, normalized_coords, render_mode);
+                });
+            }
+        }
 
         // When baking scale into the rasterization, pre-multiply glyph positions
         // by `effective_scale` so that under a translation-only canvas transform
@@ -2303,7 +2446,12 @@ where
         };
 
         let mut draw_commands = if need_direct_rendering {
-            text::render_direct(
+            // render_direct() draws each glyph with fill_path_internal() or stroke_path_internal(),
+            // which would cast a shadow for each glyph on top of the run's shadow. The atlas path
+            // casts none.
+            let saved_shadow_color = self.state().shadow_color;
+            self.state_mut().shadow_color = Color::rgbaf(0.0, 0.0, 0.0, 0.0);
+            let result = text::render_direct(
                 self,
                 font,
                 non_color_glyphs.into_iter(),
@@ -2313,7 +2461,9 @@ where
                 paint.text.font_size,
                 render_mode,
                 normalized_coords,
-            )?;
+            );
+            self.state_mut().shadow_color = saved_shadow_color;
+            result?;
             GlyphDrawCommands::default()
         } else {
             self.glyph_atlas.clone().render_atlas(
@@ -2326,6 +2476,7 @@ where
                 stroke.line_width,
                 render_mode,
                 normalized_coords,
+                foreground,
             )?
         };
 
@@ -2339,6 +2490,11 @@ where
                     self.glyph_atlas.clone()
                 };
 
+                // A bitmap glyph is drawn at a whole pixel: neither rasterizer shifts it by the
+                // fraction of x. Truncating x, as render_atlas() does to place the quad, gives the
+                // glyph one atlas entry instead of one for each subpixel offset.
+                let whole_pixel = |g: PositionedGlyph| PositionedGlyph { x: g.x.trunc(), ..g };
+
                 // Color glyphs on the atlas path follow the same scale baking.
                 // On the direct path we leave them at the original font_size —
                 // that already matches today's behavior.
@@ -2348,11 +2504,12 @@ where
                         font_id,
                         font,
                         &font_face,
-                        color_glyphs.into_iter(),
+                        color_glyphs.into_iter().map(whole_pixel),
                         paint.text.font_size,
                         stroke.line_width,
                         render_mode,
                         normalized_coords,
+                        foreground,
                     )?
                 } else {
                     atlas.render_atlas(
@@ -2360,11 +2517,12 @@ where
                         font_id,
                         font,
                         &font_face,
-                        color_glyphs.iter().map(scaled),
+                        color_glyphs.iter().map(scaled).map(whole_pixel),
                         effective_font_size,
                         stroke.line_width,
                         render_mode,
                         normalized_coords,
+                        foreground,
                     )?
                 }
             };
@@ -2502,10 +2660,14 @@ where
     ///
     /// Call this at the end of each frame.
     pub fn flush(&mut self) {
+        self.upload_fill_masks();
         self.renderer
             .render_surfaceless(&mut self.images, &self.verts, std::mem::take(&mut self.commands));
         self.verts.clear();
         for image in self.clip_masks.end_frame() {
+            self.images.remove(&mut self.renderer, image);
+        }
+        for image in self.fill_masks.end_frame() {
             self.images.remove(&mut self.renderer, image);
         }
         self.release_pending_images();
@@ -2564,6 +2726,9 @@ pub struct RecordingRenderer {
     pub image_allocation_attempts: usize,
     /// Number of backend images released.
     pub image_deletion_count: usize,
+    /// When true, each image stores the pixels of every RGBA `update_image` call it
+    /// receives.
+    pub retain_image_updates: bool,
 }
 
 #[cfg(test)]
@@ -2592,7 +2757,10 @@ impl Renderer for RecordingRenderer {
         if self.fail_image_allocations {
             return Err(ErrorKind::UnknownError);
         }
-        Ok(Self::Image { info })
+        Ok(Self::Image {
+            info,
+            updates: Vec::new(),
+        })
     }
 
     fn create_image_from_native_texture(
@@ -2622,6 +2790,11 @@ impl Renderer for RecordingRenderer {
         if self.fail_image_updates {
             return Err(ErrorKind::UnknownError);
         }
+        if let (true, crate::ImageSource::Rgba(pixels)) = (self.retain_image_updates, data) {
+            let (pixels, width, height) = pixels.to_contiguous_buf();
+            let pixels = imgref::ImgVec::new(pixels.into_owned(), width, height);
+            image.updates.push((x, y, pixels));
+        }
         Ok(())
     }
 
@@ -2647,6 +2820,9 @@ impl Renderer for RecordingRenderer {
 #[derive(Debug)]
 pub struct DummyImage {
     info: ImageInfo,
+    /// The destination `(x, y)` and the pixels of each RGBA `update_image` call on this image,
+    /// in call order. Empty unless `RecordingRenderer::retain_image_updates` is set.
+    updates: Vec<(usize, usize, imgref::ImgVec<rgb::RGBA8>)>,
 }
 
 /// A contour longer than a fan may be goes as several fans about its first
@@ -3158,14 +3334,21 @@ fn fill_text_selects_atlas_or_path_rendering() {
         // Atlas rendering blits glyphs from a glyph texture; outline rendering only
         // ever emits plain path fills (note: atlas cache misses also emit path fills
         // while rasterizing into the atlas, so the glyph texture is the reliable
-        // discriminator, not the absence of fills).
-        let used_atlas = commands.iter().any(|c| !matches!(c.glyph_texture, GlyphTexture::None));
-        let filled_outlines = commands.iter().any(|c| {
-            matches!(c.glyph_texture, GlyphTexture::None)
-                && matches!(
-                    c.cmd_type,
-                    CommandType::ConvexFill { .. } | CommandType::ConcaveFill { .. }
-                )
+        // discriminator, not the absence of fills). A thin outline is filled through
+        // the atlas of fill masks, which is no glyph atlas.
+        let fill_masks = canvas.fill_masks.image;
+        let used_atlas = commands.iter().any(|c| match c.glyph_texture {
+            GlyphTexture::None => false,
+            GlyphTexture::AlphaMask(id) => Some(id) != fill_masks,
+            GlyphTexture::ColorTexture(_) => true,
+        });
+        let filled_outlines = commands.iter().any(|c| match c.glyph_texture {
+            GlyphTexture::None => matches!(
+                c.cmd_type,
+                CommandType::ConvexFill { .. } | CommandType::ConcaveFill { .. }
+            ),
+            GlyphTexture::AlphaMask(id) => Some(id) == fill_masks,
+            GlyphTexture::ColorTexture(_) => false,
         });
 
         match expect {
@@ -3174,6 +3357,247 @@ fn fill_text_selects_atlas_or_path_rendering() {
                 filled_outlines && !used_atlas,
                 "expected outline rendering for case: {description} (used_atlas={used_atlas}, filled_outlines={filled_outlines})"
             ),
+        }
+    }
+}
+
+/// A thin glyph drawn through a coverage mask gets the run's paint matrix too,
+/// not the glyph's own placement.
+#[cfg(feature = "textlayout")]
+#[test]
+fn thin_text_drawn_through_masks_uses_one_paint_matrix_for_the_run() {
+    use renderer::CommandType;
+
+    // At 3 px under a scale of 2, the glyphs' outlines are thin fills, each
+    // drawn as a quad over its mask; the circle is drawn as a convex fill.
+    let renderer = RecordingRenderer::default();
+    let recorded = renderer.last_commands.clone();
+    let mut canvas = Canvas::new(renderer).unwrap();
+    canvas.set_size(400, 400, 1.0);
+    let font = canvas
+        .add_font_mem(include_bytes!("../examples/assets/RobotoFlex-VariableFont.ttf"))
+        .expect("failed to load test font");
+    canvas.scale(2.0, 2.0);
+    let paint = Paint::linear_gradient(0.0, 0.0, 100.0, 0.0, Color::black(), Color::white());
+    let mut path = Path::new();
+    path.circle(50.0, 50.0, 40.0);
+    canvas.fill_path(&path, &paint);
+    canvas
+        .fill_text(10.0, 40.0, "MI", &paint.with_font(&[font]).with_font_size(3.0))
+        .unwrap();
+    canvas.flush_to_output(());
+
+    let commands = recorded.borrow();
+    let on_a_path = commands
+        .iter()
+        .find_map(|command| match &command.cmd_type {
+            CommandType::ConvexFill { params } => Some(params.paint_mat),
+            _ => None,
+        })
+        .expect("the circle's fill");
+    let on_text: Vec<_> = commands
+        .iter()
+        .filter_map(|command| match &command.cmd_type {
+            CommandType::Triangles { params } if params.glyph_texture_type == 1 => Some(params.paint_mat),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(on_text.len(), 2, "one masked quad for each glyph");
+    assert!(
+        on_text.iter().all(|matrix| *matrix == on_a_path),
+        "expected {on_a_path:?} for every glyph, got {on_text:?}"
+    );
+}
+
+/// Every glyph of text drawn as outlines gets the paint matrix that a path
+/// drawn under the same transform gets, so a gradient or image paint continues
+/// across the text and does not start again in each glyph.
+#[cfg(feature = "textlayout")]
+#[test]
+fn text_drawn_as_outlines_uses_one_paint_matrix_for_the_run() {
+    use renderer::CommandType;
+
+    // The paint matrices of the fills and strokes that `draw` records under a
+    // scale of 2. With a gradient or image paint under a scale, `draw_glyph_run`
+    // draws each glyph's outline instead of using the glyph atlas.
+    fn paint_matrices(draw: impl FnOnce(&mut Canvas<RecordingRenderer>, FontId, ImageId)) -> Vec<[f32; 12]> {
+        let renderer = RecordingRenderer::default();
+        let recorded = renderer.last_commands.clone();
+        let mut canvas = Canvas::new(renderer).unwrap();
+        canvas.set_size(400, 400, 1.0);
+        let font = canvas
+            .add_font_mem(include_bytes!("../examples/assets/RobotoFlex-VariableFont.ttf"))
+            .expect("failed to load test font");
+        let image = canvas
+            .create_image_empty(64, 64, PixelFormat::Rgba8, ImageFlags::empty())
+            .unwrap();
+        canvas.scale(2.0, 2.0);
+        draw(&mut canvas, font, image);
+        canvas.flush_to_output(());
+
+        let commands = recorded.borrow();
+        let mut matrices = Vec::new();
+        for command in commands.iter() {
+            match &command.cmd_type {
+                CommandType::ConvexFill { params } | CommandType::Stroke { params } => matrices.push(params.paint_mat),
+                CommandType::ConcaveFill { fill_params, .. } => matrices.push(fill_params.paint_mat),
+                CommandType::StencilStroke { params1, params2 } => {
+                    matrices.extend([params1.paint_mat, params2.paint_mat]);
+                }
+                _ => {}
+            }
+        }
+        matrices
+    }
+
+    let cases: [(&str, fn(ImageId) -> Paint); 2] = [
+        ("gradient", |_| {
+            Paint::linear_gradient(0.0, 0.0, 100.0, 0.0, Color::black(), Color::white())
+        }),
+        ("image", |image| Paint::image(image, 0.0, 0.0, 64.0, 64.0, 0.0, 1.0)),
+    ];
+
+    for (case, make_paint) in cases {
+        let on_a_path = paint_matrices(|canvas, _font, image| {
+            let mut path = Path::new();
+            path.circle(50.0, 50.0, 40.0);
+            canvas.fill_path(&path, &make_paint(image));
+        });
+
+        for stroke in [false, true] {
+            // "M" is a concave outline and "I" a convex one, which a fill draws
+            // with different commands.
+            let on_text = paint_matrices(|canvas, font, image| {
+                let paint = make_paint(image).with_font(&[font]);
+                if stroke {
+                    canvas.stroke_text(10.0, 40.0, "MI", &paint).unwrap();
+                } else {
+                    canvas.fill_text(10.0, 40.0, "MI", &paint).unwrap();
+                }
+            });
+
+            // A fill records one paint matrix for each glyph and a stroke two.
+            assert_eq!(on_text.len(), if stroke { 4 } else { 2 }, "{case}, stroke {stroke}");
+            assert!(
+                on_text.iter().all(|matrix| *matrix == on_a_path[0]),
+                "{case}, stroke {stroke}: expected {:?} for every glyph, got {on_text:?}",
+                on_a_path[0]
+            );
+        }
+    }
+}
+
+/// With a canvas shadow set, `fill_glyph_run()` and `stroke_glyph_run()` draw
+/// each outline glyph twice, once into the coverage image of the run's shadow
+/// and once on the canvas. Both draws sample an image paint at the vertex's
+/// position in user space, so the coverage image gets the alpha that the glyph
+/// has on the canvas.
+#[cfg(feature = "textlayout")]
+#[test]
+fn shadow_of_a_glyph_drawn_as_an_outline_uses_the_paint_of_the_run() {
+    use renderer::CommandType;
+
+    // The scale of the canvas transform. With an image paint under a scale,
+    // `draw_glyph_run` draws each glyph's outline instead of using the glyph
+    // atlas.
+    const SCALE: f32 = 2.0;
+    // How far, in image pixels, the position a draw samples may be from the
+    // vertex's position in user space. The two draws of a glyph go through
+    // different matrices, so they differ by rounding. A paint mapped through
+    // the glyph's own transform is sampled at the vertex's font-unit
+    // coordinates instead, which is far outside this tolerance.
+    const TOLERANCE: f32 = 0.01;
+
+    // The dash lengths are in font units, like the outline they are cut from.
+    let cases: [(&str, bool, &[f32]); 3] = [
+        ("fill", false, &[]),
+        ("stroke", true, &[]),
+        ("dashed stroke", true, &[300.0, 200.0]),
+    ];
+
+    for (case, stroke, dash) in cases {
+        let renderer = RecordingRenderer::default();
+        let recorded_commands = renderer.last_commands.clone();
+        let recorded_verts = renderer.last_verts.clone();
+        let mut canvas = Canvas::new(renderer).unwrap();
+        canvas.set_size(400, 400, 1.0);
+        let font = canvas
+            .add_font_mem(include_bytes!("../examples/assets/RobotoFlex-VariableFont.ttf"))
+            .expect("failed to load test font");
+        let image = canvas
+            .create_image_empty(64, 64, PixelFormat::Rgba8, ImageFlags::empty())
+            .unwrap();
+        // The paint puts the image's origin at the origin of user space, so a
+        // point is sampled at its own user-space coordinates.
+        let paint = Paint::image(image, 0.0, 0.0, 64.0, 64.0, 0.0, 1.0)
+            .with_font(&[font])
+            .with_line_dash(dash);
+        let glyphs = canvas.measure_text(10.0, 40.0, "MI", &paint).unwrap().glyphs;
+        let glyphs: Vec<_> = glyphs
+            .iter()
+            .map(|glyph| PositionedGlyph {
+                x: glyph.x,
+                y: glyph.y,
+                glyph_id: glyph.glyph_id,
+            })
+            .collect();
+
+        canvas.scale(SCALE, SCALE);
+        canvas.set_shadow_color(Color::black());
+        canvas.set_shadow_offset(4.0, 4.0);
+        if stroke {
+            canvas
+                .stroke_glyph_run(font, &[], glyphs.iter().cloned(), &paint)
+                .unwrap();
+        } else {
+            canvas
+                .fill_glyph_run(font, &[], glyphs.iter().cloned(), &paint)
+                .unwrap();
+        }
+        canvas.flush_to_output(());
+
+        // The first vertex of every draw with `paint`, and the position in the
+        // image that the draw samples there.
+        let commands = recorded_commands.borrow();
+        let verts = recorded_verts.borrow();
+        let mut draws = Vec::new();
+        for command in commands.iter().filter(|command| command.image == Some(image)) {
+            let params = match &command.cmd_type {
+                CommandType::ConvexFill { params } | CommandType::StencilStroke { params1: params, .. } => params,
+                CommandType::ConcaveFill { fill_params, .. } => fill_params,
+                other => panic!("{case}: unexpected draw {other:?}"),
+            };
+            let drawable = &command.drawables[0];
+            let (first, _) = drawable.fill_verts.or(drawable.stroke_verts).unwrap();
+            let vertex = verts[first];
+            let [a, b, _, _, c, d, _, _, x, y, ..] = params.paint_mat;
+            let sampled = [a * vertex.x + c * vertex.y + x, b * vertex.x + d * vertex.y + y];
+            draws.push((vertex, sampled));
+        }
+
+        // Every glyph is drawn into the coverage image of the run's shadow, and
+        // then every glyph on the canvas.
+        assert_eq!(draws.len(), 2 * glyphs.len(), "{case}");
+        let (shadow_draws, canvas_draws) = draws.split_at(glyphs.len());
+        for ((glyph, shadow_draw), canvas_draw) in glyphs.iter().zip(shadow_draws).zip(canvas_draws) {
+            let (on_canvas, _) = canvas_draw;
+            let in_user_space = [on_canvas.x / SCALE, on_canvas.y / SCALE];
+            // The outline is at the glyph's position. "M" and "I" are smaller
+            // than the font size, so the vertex is within that distance of the
+            // glyph's origin.
+            assert!(
+                (in_user_space[0] - glyph.x).abs() < paint.font_size()
+                    && (in_user_space[1] - glyph.y).abs() < paint.font_size(),
+                "{case}: the glyph at {:?} has a vertex at {in_user_space:?}",
+                (glyph.x, glyph.y)
+            );
+            for (draw, (_, sampled)) in ["shadow coverage", "canvas"].iter().zip([shadow_draw, canvas_draw]) {
+                assert!(
+                    (sampled[0] - in_user_space[0]).abs() < TOLERANCE
+                        && (sampled[1] - in_user_space[1]).abs() < TOLERANCE,
+                    "{case}, {draw}: a vertex at {in_user_space:?} samples the image at {sampled:?}"
+                );
+            }
         }
     }
 }
@@ -3299,6 +3723,76 @@ fn outline_text_shadow_pass_count_is_glyph_count_invariant() {
         "shadow passes must not scale with glyph count: outline glyphs would each cast \
          their own shadow on top of the run-level one"
     );
+}
+
+/// With a canvas shadow set, `fill_glyph_run()` and `stroke_glyph_run()` cast
+/// one shadow for the run, as `fill_text()` does, whether the glyphs are drawn
+/// from the glyph atlas or as outlines.
+#[cfg(feature = "textlayout")]
+#[test]
+fn glyph_run_casts_one_shadow() {
+    use renderer::CommandType;
+
+    let target_switches = |text: &str, font_size: f32, stroke: bool, shadow: bool| -> usize {
+        let renderer = RecordingRenderer::default();
+        let recorded = renderer.last_commands.clone();
+        let mut canvas = Canvas::new(renderer).unwrap();
+        canvas.set_size(600, 300, 1.0);
+
+        let font = canvas
+            .add_font("examples/assets/RobotoFlex-VariableFont.ttf")
+            .expect("Font not found");
+        let paint = Paint::color(Color::white())
+            .with_font(&[font])
+            .with_font_size(font_size);
+        let glyphs: Vec<_> = canvas
+            .measure_text(20.0, 150.0, text, &paint)
+            .unwrap()
+            .glyphs
+            .iter()
+            .map(|glyph| PositionedGlyph {
+                x: glyph.x,
+                y: glyph.y,
+                glyph_id: glyph.glyph_id,
+            })
+            .collect();
+
+        if shadow {
+            canvas.set_shadow_color(Color::rgba(0, 0, 0, 255));
+            canvas.set_shadow_offset(10.0, 10.0);
+        }
+        if stroke {
+            canvas.stroke_glyph_run(font, &[], glyphs, &paint).unwrap();
+        } else {
+            canvas.fill_glyph_run(font, &[], glyphs, &paint).unwrap();
+        }
+        canvas.flush_to_output(());
+
+        let commands = recorded.borrow();
+        commands
+            .iter()
+            .filter(|c| matches!(c.cmd_type, CommandType::SetRenderTarget(RenderTarget::Image(_))))
+            .count()
+    };
+    // Drawing glyph masks into the atlas also switches the render target, so
+    // count the switches the shadow adds.
+    let shadow_target_switches = |text: &str, font_size: f32, stroke: bool| {
+        target_switches(text, font_size, stroke, true) - target_switches(text, font_size, stroke, false)
+    };
+
+    // At 20 px the glyphs are drawn from the atlas, and at 100 px, above the
+    // atlas cap, as outlines.
+    for font_size in [20.0, 100.0] {
+        for stroke in [false, true] {
+            let single = shadow_target_switches("I", font_size, stroke);
+            let many = shadow_target_switches("Illuminate", font_size, stroke);
+            assert!(single > 0, "{font_size} px, stroke {stroke}: no shadow pass");
+            assert_eq!(
+                single, many,
+                "{font_size} px, stroke {stroke}: one shadow pass per glyph"
+            );
+        }
+    }
 }
 
 /// Fills `path` once on `canvas`, flushes, and returns the raw bytes of the
@@ -4173,6 +4667,114 @@ fn letter_spacing_does_not_collide_in_the_shaping_cache() {
     );
 }
 
+/// The shaped-word cache keys on the exact font size: `shape_word` scales
+/// every advance by it, so the same word measured at two sizes must not
+/// share an entry.
+#[cfg(feature = "textlayout")]
+#[test]
+fn font_size_does_not_collide_in_the_shaping_cache() {
+    let renderer = RecordingRenderer::default();
+    let mut canvas = Canvas::new(renderer).unwrap();
+    canvas.set_size(1000, 300, 1.0);
+    let font_id = canvas
+        .add_font_mem(include_bytes!("../examples/assets/RobotoFlex-VariableFont.ttf"))
+        .expect("failed to load test font");
+    let base = Paint::color(Color::black()).with_font(&[font_id]);
+
+    let at_30 = canvas
+        .measure_text(20.0, 100.0, "cache", &base.clone().with_font_size(30.0))
+        .unwrap()
+        .width();
+    let at_30_09 = canvas
+        .measure_text(20.0, 100.0, "cache", &base.with_font_size(30.09))
+        .unwrap()
+        .width();
+    // Advances are linear in the font size, so the width must grow by the same ratio.
+    assert!(
+        (at_30_09 / at_30 - 30.09 / 30.0).abs() < 1e-4,
+        "a size in the same tenth as a cached one must get its own width: at 30 {at_30}, at 30.09 {at_30_09}"
+    );
+}
+
+/// The run cache keys on the exact `max_width`: `shape_run` breaks where the
+/// accumulated width reaches it, so the same text broken at two widths must
+/// not share an entry.
+#[cfg(feature = "textlayout")]
+#[test]
+fn max_width_does_not_collide_in_the_shaping_cache() {
+    let renderer = RecordingRenderer::default();
+    let mut canvas = Canvas::new(renderer).unwrap();
+    canvas.set_size(1000, 300, 1.0);
+    let font_id = canvas
+        .add_font_mem(include_bytes!("../examples/assets/RobotoFlex-VariableFont.ttf"))
+        .expect("failed to load test font");
+    let paint = Paint::color(Color::black()).with_font(&[font_id]).with_font_size(30.0);
+
+    let text = "cache key";
+    let width = canvas.measure_text(20.0, 100.0, text, &paint).unwrap().width();
+    // The two widths below must lie in the same whole unit, or the test
+    // passes without exercising the collision.
+    assert!(
+        width.fract() > 0.1 && width.fract() < 0.9,
+        "pick a text whose width is not within 0.1 of a whole number: {width}"
+    );
+
+    let broken = canvas.break_text(width - 0.1, text, &paint).unwrap();
+    let whole = canvas.break_text(width + 0.1, text, &paint).unwrap();
+    assert!(
+        broken < text.len(),
+        "the text must not fit in {}: broke at {broken}",
+        width - 0.1
+    );
+    assert_eq!(
+        whole,
+        text.len(),
+        "the whole text fits in {} and must not get the break position cached for {}",
+        width + 0.1,
+        width - 0.1
+    );
+}
+
+/// Adding a font clears the run shaping cache. A paint falls back to every
+/// registered font for characters its own fonts lack, so text measured before
+/// the font was added is shaped again and takes its glyphs from that font.
+#[cfg(feature = "textlayout")]
+#[test]
+fn text_measured_before_a_font_is_added_takes_its_glyphs_from_that_font() {
+    let renderer = RecordingRenderer::default();
+    let mut canvas = Canvas::new(renderer).unwrap();
+    canvas.set_size(1000, 300, 1.0);
+    let roboto = canvas
+        .add_font_mem(include_bytes!("../examples/assets/RobotoFlex-VariableFont.ttf"))
+        .expect("failed to load test font");
+    let paint = Paint::color(Color::black()).with_font(&[roboto]).with_font_size(30.0);
+    let arabic = "\u{0633}\u{0644}\u{0627}\u{0645}";
+    let font_ids = |canvas: &Canvas<RecordingRenderer>| {
+        canvas
+            .measure_text(20.0, 100.0, arabic, &paint)
+            .unwrap()
+            .glyphs
+            .iter()
+            .map(|glyph| glyph.font_id)
+            .collect::<Vec<_>>()
+    };
+
+    let before = font_ids(&canvas);
+    assert!(
+        !before.is_empty() && before.iter().all(|&font_id| font_id == roboto),
+        "with only Roboto Flex registered, the Arabic text must be shaped with it: {before:?}"
+    );
+
+    let amiri = canvas
+        .add_font_mem(include_bytes!("../examples/assets/amiri-regular.ttf"))
+        .expect("failed to load test font");
+    let after = font_ids(&canvas);
+    assert!(
+        !after.is_empty() && after.iter().all(|&font_id| font_id == amiri),
+        "after Amiri is added, the Arabic text must take its glyphs from it: {after:?}"
+    );
+}
+
 /// Bidi control characters are default-ignorable: isolate marks (U+2066..
 /// U+2069) and direction marks (U+200E/U+200F) must add no advance and no
 /// visible glyph, whether or not the font has real coverage for them - the
@@ -4536,7 +5138,7 @@ fn nested_layers_accumulate_their_root_origin() {
 /// built, so pinning it on the recorded command holds for every backend.
 #[test]
 fn sub_pixel_stroke_alpha_scales_linearly_with_width() {
-    /// The stroke `Params` recorded for a horizontal white line of
+    /// The stroke `Params` recorded for a white polyline of
     /// `line_width` user units on a canvas at `dpi`, drawn as a stencilled
     /// stroke (the default) or a plain one.
     fn stroke_params(line_width: f32, dpi: f32, stencil: bool) -> Params {
@@ -4548,6 +5150,7 @@ fn sub_pixel_stroke_alpha_scales_linearly_with_width() {
         let mut path = Path::new();
         path.move_to(10.0, 50.0);
         path.line_to(90.0, 50.0);
+        path.line_to(90.0, 60.0);
         let paint = Paint::color(Color::white())
             .with_line_width(line_width)
             .with_anti_alias(true)
@@ -4559,8 +5162,8 @@ fn sub_pixel_stroke_alpha_scales_linearly_with_width() {
             .borrow()
             .iter()
             .find_map(|cmd| match &cmd.cmd_type {
-                CommandType::Stroke { params } => Some(*params),
-                CommandType::StencilStroke { params1, params2 } => {
+                CommandType::Stroke { params } if !stencil => Some(*params),
+                CommandType::StencilStroke { params1, params2 } if stencil => {
                     // Both passes of a stencilled stroke carry the same paint.
                     assert_eq!(params1.inner_col, params2.inner_col);
                     Some(*params1)
@@ -4707,7 +5310,7 @@ fn decoration_metrics_fall_back_without_os2_and_post() {
 /// large to cache, or when a gradient or image paint is scaled. PNG glyphs
 /// have no outline to draw, so they go through an atlas that lives from the
 /// first such draw of a frame until the flush.
-#[cfg(feature = "textlayout")]
+#[cfg(any(feature = "textlayout", feature = "swash"))]
 #[test]
 fn png_glyphs_drawn_directly_use_an_ephemeral_atlas() {
     use crate::paint::GlyphTexture;
@@ -4731,9 +5334,10 @@ fn png_glyphs_drawn_directly_use_an_ephemeral_atlas() {
         let paint = paint.clone().with_font_size(font_size);
         let renderer = RecordingRenderer::default();
         let recorded_commands = renderer.last_commands.clone();
-        let mut canvas = Canvas::new(renderer).unwrap();
+        let text_context = TextContext::default();
+        let font = text_context.add_font_mem(&font_data).unwrap();
+        let mut canvas = Canvas::new_with_text_context(renderer, text_context).unwrap();
         canvas.set_size(400, 400, 1.0);
-        let font = canvas.add_font_mem(&font_data).unwrap();
         canvas.set_transform(&transform);
         let glyph = PositionedGlyph {
             x: 50.0,
@@ -4750,9 +5354,9 @@ fn png_glyphs_drawn_directly_use_an_ephemeral_atlas() {
             canvas.flush_to_output(());
             assert!(canvas.ephemeral_glyph_atlas.is_none(), "{case}");
 
-            // Every fill and stroke draws the bitmap, which takes
+            // Every fill and stroke draws the bitmap, which takes `swash` or
             // `image-loading` to decode.
-            if cfg!(feature = "image-loading") {
+            if cfg!(any(feature = "swash", feature = "image-loading")) {
                 let commands = recorded_commands.borrow();
                 let color_draws = commands
                     .iter()
@@ -4762,6 +5366,270 @@ fn png_glyphs_drawn_directly_use_an_ephemeral_atlas() {
             }
         }
     }
+}
+
+/// A PNG glyph is drawn at a whole pixel, so drawing it at two subpixel offsets
+/// places it in the atlas once, at 24 px (glyph atlas) and at 96 px (ephemeral atlas).
+#[cfg(any(feature = "textlayout", feature = "swash"))]
+#[test]
+fn png_glyphs_at_different_subpixel_offsets_share_one_atlas_entry() {
+    use crate::text::test_fonts::png_glyph_font;
+
+    for font_size in [24.0, 96.0] {
+        let text_context = TextContext::default();
+        let font = text_context.add_font_mem(&png_glyph_font()).unwrap();
+        let mut canvas = Canvas::new_with_text_context(RecordingRenderer::default(), text_context).unwrap();
+        canvas.set_size(400, 400, 1.0);
+        let paint = Paint::color(Color::black()).with_font_size(font_size);
+        let glyphs = [10.0, 10.5].map(|x| PositionedGlyph {
+            x,
+            y: 100.0,
+            glyph_id: 0,
+        });
+        canvas.fill_glyph_run(font, &[], glyphs, &paint).unwrap();
+
+        // `draw_glyph_run` draws a run directly when its font size is above 92.
+        assert_eq!(canvas.ephemeral_glyph_atlas.is_some(), font_size > 92.0);
+        let atlas = canvas.ephemeral_glyph_atlas.as_ref().unwrap_or(&canvas.glyph_atlas);
+        assert_eq!(atlas.rendered_glyphs.borrow().len(), 1, "font size {font_size}");
+    }
+}
+
+/// The atlas draws an oversized PNG glyph from a smaller copy, at its position
+/// and size at the font size.
+#[cfg(any(feature = "swash", all(feature = "textlayout", feature = "image-loading")))]
+#[test]
+fn png_glyphs_too_large_for_the_atlas_are_drawn_at_the_font_size() {
+    use crate::paint::GlyphTexture;
+    use crate::text::test_fonts::{offset_png_glyph_font, png_glyph_font};
+    use crate::text::{GLYPH_PADDING, MAX_GLYPH_SIDE, TEXTURE_SIZE};
+
+    // (font, [width, height, x offset, y offset]) in pixels of the 24 ppem strike. The
+    // offsets place the bitmap's bottom left corner relative to the glyph origin, y up.
+    let square: (Vec<u8>, [f32; 4]) = (png_glyph_font(), [24.0, 24.0, 0.0, 0.0]);
+    let wide: (Vec<u8>, [f32; 4]) = (offset_png_glyph_font(), [36.0, 24.0, 3.0, -5.0]);
+    // The atlas shrinks a bitmap if its longer side is more than 507 pixels (MAX_GLYPH_SIDE),
+    // so the square bitmap keeps its size at 507 and is shrunk from 508 on. At 517.0958, f32
+    // rounding puts the copy's side just above 506 texels, and the atlas rounds it up to 507.
+    // The last number in each case is the allowed error per edge, in pixels. A glyph drawn at
+    // the font size has its bearing rounded to a whole pixel. A copy is placed exactly.
+    let cases = [
+        (&square, 507.0, 0.0),
+        (&square, 508.0, 0.0),
+        (&square, 1000.0, 0.0),
+        (&square, 517.0958, 0.0),
+        (&wide, 300.0, 0.5),
+        (&wide, 700.0, 0.0),
+        (&wide, 1000.0, 0.0),
+    ];
+    let (x, y) = (800.0, 1100.0);
+
+    for (bitmap, font_size, tolerance) in cases {
+        let [width, height, offset_x, offset_y] = bitmap.1;
+        let pixel = font_size / 24.0;
+        let shrunk = width.max(height) * pixel > MAX_GLYPH_SIDE as f32;
+        for stroke in [false, true] {
+            let case = format!("{width} by {height} bitmap at size {font_size}, stroke: {stroke}");
+            let renderer = RecordingRenderer::default();
+            let recorded_commands = renderer.last_commands.clone();
+            let recorded_verts = renderer.last_verts.clone();
+            let text_context = TextContext::default();
+            let font = text_context.add_font_mem(&bitmap.0).unwrap();
+            let mut canvas = Canvas::new_with_text_context(renderer, text_context).unwrap();
+            canvas.set_size(2000, 2000, 1.0);
+            let paint = Paint::color(Color::black()).with_font_size(font_size);
+            let glyph = [PositionedGlyph { x, y, glyph_id: 0 }];
+
+            let result = if stroke {
+                canvas.stroke_glyph_run(font, &[], glyph, &paint)
+            } else {
+                canvas.fill_glyph_run(font, &[], glyph, &paint)
+            };
+            assert!(result.is_ok(), "{case}: {result:?}");
+            canvas.flush_to_output(());
+
+            let color_quads: Vec<_> = recorded_commands
+                .borrow()
+                .iter()
+                .filter(|command| matches!(command.glyph_texture, GlyphTexture::ColorTexture(_)))
+                .filter_map(|command| command.triangles_verts)
+                .collect();
+            assert_eq!(color_quads.len(), 1, "{case}");
+
+            let (offset, count) = color_quads[0];
+            assert_eq!(count, 6, "{case}");
+            let verts = &recorded_verts.borrow()[offset..offset + count];
+            // The first two vertices are the quad's top left and bottom right corners.
+            let (left, top, right, bottom) = (verts[0].x, verts[0].y, verts[1].x, verts[1].y);
+            let texels = [
+                (verts[1].u - verts[0].u) * TEXTURE_SIZE as f32,
+                (verts[1].v - verts[0].v) * TEXTURE_SIZE as f32,
+            ];
+            let texel_size = [(right - left) / texels[0], (bottom - top) / texels[1]];
+            if shrunk {
+                // The copy without its padding.
+                let longest_side = texels[0].max(texels[1]) - 2.0 * GLYPH_PADDING as f32;
+                assert!(
+                    longest_side >= (MAX_GLYPH_SIDE - 1) as f32,
+                    "{case}: the copy is {texels:?}"
+                );
+            } else {
+                assert!(
+                    texel_size.iter().all(|side| (side - 1.0).abs() < 1e-4),
+                    "{case}: {texel_size:?}"
+                );
+            }
+
+            // Inset the quad by its one texel of padding to get the bitmap's rectangle.
+            let drawn = [
+                left + texel_size[0],
+                top + texel_size[1],
+                right - texel_size[0],
+                bottom - texel_size[1],
+            ];
+            let bitmap_left = x + offset_x * pixel;
+            let bitmap_bottom = y - offset_y * pixel;
+            let expected = [
+                bitmap_left,
+                bitmap_bottom - height * pixel,
+                bitmap_left + width * pixel,
+                bitmap_bottom,
+            ];
+            for (actual, wanted) in drawn.into_iter().zip(expected) {
+                assert!(
+                    (actual - wanted).abs() <= tolerance + 0.01,
+                    "{case}: the bitmap is drawn at {drawn:?}, expected {expected:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The atlas makes a smaller copy of a PNG glyph from its largest strike, the
+/// one its size is estimated from, even when a strike nearer the copy's size
+/// covers more of the em and would not fit.
+#[cfg(feature = "swash")]
+#[test]
+fn png_glyphs_are_shrunk_from_their_largest_strike() {
+    use crate::paint::GlyphTexture;
+    use crate::text::test_fonts::two_strike_png_glyph_font;
+    use crate::text::TEXTURE_SIZE;
+
+    let renderer = RecordingRenderer::default();
+    let recorded_commands = renderer.last_commands.clone();
+    let recorded_verts = renderer.last_verts.clone();
+    let text_context = TextContext::default();
+    let font = text_context.add_font_mem(&two_strike_png_glyph_font()).unwrap();
+    let mut canvas = Canvas::new_with_text_context(renderer, text_context).unwrap();
+    canvas.set_size(2000, 2000, 1.0);
+    // At 1000 pixels the 1024 ppem strike's bitmap is 1000 pixels wide, so the copy is made at
+    // about 506 pixels. The 512 ppem strike's bitmap would be 593 texels wide there.
+    let font_size = 1000.0;
+    let paint = Paint::color(Color::black()).with_font_size(font_size);
+    let glyph = PositionedGlyph {
+        x: 100.0,
+        y: 1500.0,
+        glyph_id: 0,
+    };
+    canvas.fill_glyph_run(font, &[], [glyph], &paint).unwrap();
+    canvas.flush_to_output(());
+
+    let color_quads: Vec<_> = recorded_commands
+        .borrow()
+        .iter()
+        .filter(|command| matches!(command.glyph_texture, GlyphTexture::ColorTexture(_)))
+        .filter_map(|command| command.triangles_verts)
+        .collect();
+    assert_eq!(color_quads.len(), 1);
+    let (offset, count) = color_quads[0];
+    let verts = &recorded_verts.borrow()[offset..offset + count];
+    // The first two vertices are the quad's top left and bottom right corners. Inset by the
+    // copy's one texel of padding, the quad is the 1024 ppem strike's bitmap at the font size.
+    let texels = (verts[1].u - verts[0].u) * TEXTURE_SIZE as f32;
+    let texel_width = (verts[1].x - verts[0].x) / texels;
+    let drawn_width = verts[1].x - verts[0].x - 2.0 * texel_width;
+    let expected_width = 1024.0 * font_size / 1024.0;
+    assert!(
+        (drawn_width - expected_width).abs() < 0.01,
+        "{drawn_width} {expected_width}"
+    );
+}
+
+/// With `textlayout`, `Font::glyph` finds a PNG glyph without decoding it. When
+/// swash then cannot decode it, a stroke skips the glyph instead of drawing
+/// swash's fallback outline as a fill.
+#[cfg(all(feature = "textlayout", feature = "swash"))]
+#[test]
+fn stroked_png_glyphs_that_do_not_decode_are_skipped() {
+    use crate::paint::GlyphTexture;
+    use crate::text::test_fonts::outline_glyph_with_broken_png_font;
+
+    let renderer = RecordingRenderer::default();
+    let recorded_commands = renderer.last_commands.clone();
+    let text_context = TextContext::default();
+    let font = text_context
+        .add_font_mem(&outline_glyph_with_broken_png_font())
+        .unwrap();
+    let mut canvas = Canvas::new_with_text_context(renderer, text_context).unwrap();
+    canvas.set_size(400, 400, 1.0);
+    let paint = Paint::color(Color::black()).with_font_size(24.0).with_line_width(6.0);
+    let glyph = PositionedGlyph {
+        x: 50.0,
+        y: 100.0,
+        glyph_id: 0,
+    };
+    canvas.stroke_glyph_run(font, &[], [glyph], &paint).unwrap();
+    canvas.flush_to_output(());
+
+    let glyph_draws = recorded_commands
+        .borrow()
+        .iter()
+        .filter(|command| !matches!(command.glyph_texture, GlyphTexture::None))
+        .count();
+    assert_eq!(glyph_draws, 0);
+}
+
+/// When swash cannot decode a PNG glyph and draws its outline instead, the atlas
+/// rasterizes the outline at the font size and does not shrink it like a bitmap.
+#[cfg(all(feature = "textlayout", feature = "swash"))]
+#[test]
+fn png_glyphs_that_do_not_decode_are_not_shrunk() {
+    use crate::paint::GlyphTexture;
+    use crate::text::test_fonts::outline_glyph_with_broken_png_font;
+    use crate::text::TEXTURE_SIZE;
+
+    let renderer = RecordingRenderer::default();
+    let recorded_commands = renderer.last_commands.clone();
+    let recorded_verts = renderer.last_verts.clone();
+    let text_context = TextContext::default();
+    let font = text_context
+        .add_font_mem(&outline_glyph_with_broken_png_font())
+        .unwrap();
+    let mut canvas = Canvas::new_with_text_context(renderer, text_context).unwrap();
+    canvas.set_size(2000, 2000, 1.0);
+    // The PNG's header gives a bitmap one em square, 1000 pixels here, which is too large for
+    // the atlas. The outline is a 500-unit square, which fits.
+    let paint = Paint::color(Color::black()).with_font_size(1000.0);
+    let glyph = PositionedGlyph {
+        x: 100.0,
+        y: 1100.0,
+        glyph_id: 0,
+    };
+    canvas.fill_glyph_run(font, &[], [glyph], &paint).unwrap();
+    canvas.flush_to_output(());
+
+    let mask_quads: Vec<_> = recorded_commands
+        .borrow()
+        .iter()
+        .filter(|command| matches!(command.glyph_texture, GlyphTexture::AlphaMask(_)))
+        .filter_map(|command| command.triangles_verts)
+        .collect();
+    assert_eq!(mask_quads.len(), 1);
+    let (offset, count) = mask_quads[0];
+    let verts = &recorded_verts.borrow()[offset..offset + count];
+    // The first two vertices are the quad's top left and bottom right corners.
+    let texel_width = (verts[1].x - verts[0].x) / ((verts[1].u - verts[0].u) * TEXTURE_SIZE as f32);
+    assert!((texel_width - 1.0).abs() < 1e-4, "{texel_width}");
 }
 
 /// Random interleavings of save / restore / begin_layer / end_layer /

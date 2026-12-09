@@ -1,5 +1,6 @@
-use super::Params;
 use crate::clip::{ClipCoverage, MaskCoverage};
+use crate::paint::Transfer;
+use crate::renderer::Params;
 
 const UNIFORMARRAY_SIZE: usize = 16;
 
@@ -114,6 +115,22 @@ impl UniformArray {
             self.0[53] = f32::from(u8::from(mask.hard));
         }
     }
+
+    /// An image paint's transfer, in the paint matrix's first column's w
+    /// (frag[3].w), which no image paint reads. Written only for a paint that
+    /// has one: a filter pass keeps its own values in that column.
+    pub fn set_image_transfer(&mut self, transfer: Option<Transfer>) {
+        if let Some(transfer) = transfer {
+            self.0[15] = transfer.uniform();
+        }
+    }
+
+    /// See [`GRADIENT_PREMULTIPLIED_INDEX`](crate::renderer::params::GRADIENT_PREMULTIPLIED_INDEX).
+    pub fn set_gradient_premultiplied(&mut self, premultiplied: bool) {
+        if premultiplied {
+            self.0[crate::renderer::params::GRADIENT_PREMULTIPLIED_INDEX] = 1.0;
+        }
+    }
 }
 
 impl From<&Params> for UniformArray {
@@ -141,6 +158,8 @@ impl From<&Params> for UniformArray {
         arr.set_conic_start_angle(params.conic_start_angle);
         arr.set_clip(params.clip.as_ref());
         arr.set_clip_mask(params.clip_mask.as_ref());
+        arr.set_image_transfer(params.image_transfer);
+        arr.set_gradient_premultiplied(params.gradient_premultiplied);
 
         arr
     }

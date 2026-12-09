@@ -30,6 +30,12 @@ uniform vec4 frag[UNIFORMARRAY_SIZE];
 #define clipLinear frag[14]
 #define clipOffset frag[15].xy
 #define clipOuter frag[15].zw
+// An image paint's transfer (0 none, 1 to sRGB, 2 to linearRGB) in the paint
+// matrix's first column's w, which no image paint reads.
+#define imageTransfer int(frag[3].w)
+// Whether a two-stop gradient's endpoints arrive premultiplied (1) or straight (0),
+// see GRADIENT_PREMULTIPLIED_INDEX.
+#define gradientPremultiplied frag[4].w
 
 uniform sampler2D tex;
 uniform sampler2D glyphtex;
@@ -56,6 +62,7 @@ varying vec2 fpos;
  #define SHADER_TYPE_FilterImageBlend 15
  #define SHADER_TYPE_FilterImageMorphology 16
  #define SHADER_TYPE_FilterImageOffset 17
+ #define SHADER_TYPE_FillBlur 18
 
 float sdroundrect(vec2 pt, vec2 ext, float rad) {
     vec2 ext2 = ext - vec2(rad,rad);
@@ -148,16 +155,28 @@ vec4 ditherGradient(vec4 color) {
     return vec4(color.rgb + d, color.a);
 }
 
+// Premultiplies a two-stop gradient's mixed color, unless its endpoints arrive
+// premultiplied, and clamps the color channels to [0, alpha], which the dither
+// can step outside.
+vec4 premultiplyGradient(vec4 color) {
+    vec3 rgb = clamp(color.rgb * max(color.a, gradientPremultiplied), vec3(0.0), vec3(color.a));
+    return vec4(rgb, color.a);
+}
+
 vec4 renderGradient() {
     // Calculate gradient color using box gradient
     vec2 pt = (paintMat * vec3(fpos, 1.0)).xy;
 
     float d = clamp((sdroundrect(pt, extent, radius) + feather*0.5) / feather, 0.0, 1.0);
-    // Endpoints arrive straight (unpremultiplied) so transparent stops keep
-    // their hue through the mix - the interpolation Canvas and SVG gradients
-    // apply; premultiply here for the compositing pipeline.
     vec4 color = ditherGradient(mix(innerCol,outerCol,d));
-    return vec4(color.rgb * color.a, color.a);
+    return premultiplyGradient(color);
+}
+
+// Where a gradient LUT is sampled for position `d`. Texel i holds the color
+// at i / 255, so map d = 0 and d = 1 onto the end texels' centres: the pads
+// then get the exact stop colors instead of a blend with the next texel.
+vec2 lutCoord(float d) {
+    return vec2(d * (255.0 / 256.0) + 0.5 / 256.0, 0.0);
 }
 
 // Image-based Gradient; sample a texture using the gradient position.
@@ -166,7 +185,7 @@ vec4 renderImageGradient() {
     vec2 pt = (paintMat * vec3(fpos, 1.0)).xy;
 
     float d = clamp((sdroundrect(pt, extent, radius) + feather*0.5) / feather, 0.0, 1.0);
-    return ditherGradient(texture2D(tex, vec2(d, 0.0)));
+    return ditherGradient(texture2D(tex, lutCoord(d)));
 }
 
 float conicAngleFraction() {
@@ -181,14 +200,13 @@ float conicAngleFraction() {
 
 vec4 renderGradientConic() {
     float d = conicAngleFraction();
-    // Straight endpoints, premultiplied post-mix (see renderGradient).
     vec4 color = ditherGradient(mix(innerCol,outerCol,d));
-    return vec4(color.rgb * color.a, color.a);
+    return premultiplyGradient(color);
 }
 
 vec4 renderImageGradientConic() {
     float d = conicAngleFraction();
-    return ditherGradient(texture2D(tex, vec2(d, 0.0)));
+    return ditherGradient(texture2D(tex, lutCoord(d)));
 }
 
 // Two-point (independently centered) radial gradient: the general Canvas
@@ -264,16 +282,45 @@ vec4 renderGradientTwoPointRadial() {
     bool covered;
     float d = radialTwoPointT(covered);
     if (!covered) return vec4(0.0);
-    // Straight endpoints, premultiplied post-mix (see renderGradient).
     vec4 color = ditherGradient(mix(innerCol, outerCol, d));
-    return vec4(color.rgb * color.a, color.a);
+    return premultiplyGradient(color);
 }
 
 vec4 renderImageGradientTwoPointRadial() {
     bool covered;
     float d = radialTwoPointT(covered);
     if (!covered) return vec4(0.0);
-    return ditherGradient(texture2D(tex, vec2(d, 0.0)));
+    return ditherGradient(texture2D(tex, lutCoord(d)));
+}
+
+// The sRGB transfer curve (IEC 61966-2-1) on a premultiplied color, run on
+// the unpremultiplied color, alpha untouched: to sRGB when toSrgb, else to
+// linearRGB.
+vec4 transferColor(vec4 c, bool toSrgb) {
+    if (c.a > 0.0) {
+        c.rgb /= c.a;
+    }
+    vec3 x = clamp(c.rgb, 0.0, 1.0);
+    vec3 y;
+    if (toSrgb) {
+        // mix evaluates both sides: keep pow off 0, where an exp2(log2) under fast math can give a NaN that
+        // mix carries even at weight 0. The clamp only touches the side step leaves out.
+        y = mix(x * 12.92, 1.055 * pow(max(x, vec3(0.0031308)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, x));
+    } else {
+        y = mix(x / 12.92, pow((x + 0.055) / 1.055, vec3(2.4)), step(0.04045, x));
+    }
+    return vec4(y * c.a, c.a);
+}
+
+// A sampled image texel as the paint uses it: premultiplied, converted by
+// the paint's transfer if it has one - rounded to 8 bits, as the transfer's
+// pass stores its result - then tinted.
+vec4 paintTexel(vec4 color) {
+    if (texType == 1) color = vec4(color.xyz * color.w, color.w);
+    if (texType == 2) color = vec4(color.x);
+    if (imageTransfer != 0) color = floor(transferColor(color, imageTransfer == 1) * 255.0 + 0.5) / 255.0;
+    // Apply color tint and alpha.
+    return color * innerCol;
 }
 
 vec4 renderImage() {
@@ -283,23 +330,11 @@ vec4 renderImage() {
     // Half a level toward the larger mip: browsers minify sharper than plain
     // trilinear (Chromium samples the larger level, Firefox downsamples
     // directly); no effect without mipmaps or under magnification.
-    vec4 color = texture2D(tex, pt, -0.5);
-
-    if (texType == 1) color = vec4(color.xyz * color.w, color.w);
-    if (texType == 2) color = vec4(color.x);
-
-    // Apply color tint and alpha.
-    color *= innerCol;
-    return color;
+    return paintTexel(texture2D(tex, pt, -0.5));
 }
 
 vec4 renderPlainTextureCopy() {
-    vec4 color = texture2D(tex, ftcoord, -0.5);
-    if (texType == 1) color = vec4(color.xyz * color.w, color.w);
-    if (texType == 2) color = vec4(color.x);
-    // Apply color tint and alpha.
-    color *= innerCol;
-    return color;
+    return paintTexel(texture2D(tex, ftcoord, -0.5));
 }
 
 // A blur tap, premultiplied: a straight-alpha source is converted per tap,
@@ -307,12 +342,17 @@ vec4 renderPlainTextureCopy() {
 // wants (converting the sum afterwards squared any alpha the taps lost). A
 // tap beyond the image reads transparent, as a filter's input is beyond its
 // edge in SVG and Canvas 2D, instead of the edge texel clamped outward; its
-// weight stays in the sum, so an edge fades.
+// weight stays in the sum, so an edge fades. A blur's own draws clamp to the
+// edge instead: their reach and a fill's fringe pass the source's edges.
 // With `radius` set, the tap reads the source's alpha alone, (0, 0, 0, a):
 // an alpha-only color matrix fused into the filter's first draw.
 vec4 blurTap(vec2 pos) {
     vec2 uv = pos / extent;
+#if SELECT_SHADER == SHADER_TYPE_FillBlur
+    vec2 inside = vec2(1.0);
+#else
     vec2 inside = step(vec2(0.0), uv) * step(uv, vec2(1.0));
+#endif
     vec4 color = texture2D(tex, uv);
     if (texType == 1) color = vec4(color.xyz * color.w, color.w);
     if (radius > 0.5) color = vec4(0.0, 0.0, 0.0, color.w);
@@ -323,12 +363,14 @@ vec4 blurTap(vec2 pos) {
 // to a premultiplied color.
 vec4 colorMatrixOn(vec4 premultiplied);
 
-vec4 renderFilteredImage() {
+// The Gaussian along imageBlurFilterDirection, centered on `center` in
+// source pixels.
+vec4 blurAt(vec2 center) {
     float sampleCount = ceil(3.0 * imageBlurFilterSigma);
 
     vec3 gaussian_coeff = imageBlurFilterCoeff;
 
-    vec4 color_sum = blurTap(fpos.xy) * gaussian_coeff.x;
+    vec4 color_sum = blurTap(center) * gaussian_coeff.x;
     float coefficient_sum = gaussian_coeff.x;
     gaussian_coeff.xy *= gaussian_coeff.yz;
 
@@ -340,8 +382,8 @@ vec4 renderFilteredImage() {
         if (i >= sampleCount) {
             break;
         }
-        color_sum += blurTap(fpos.xy - i * imageBlurFilterDirection) * gaussian_coeff.x;
-        color_sum += blurTap(fpos.xy + i * imageBlurFilterDirection) * gaussian_coeff.x;
+        color_sum += blurTap(center - i * imageBlurFilterDirection) * gaussian_coeff.x;
+        color_sum += blurTap(center + i * imageBlurFilterDirection) * gaussian_coeff.x;
         coefficient_sum += 2.0 * gaussian_coeff.x;
 
         // Compute the coefficients incrementally:
@@ -349,13 +391,24 @@ vec4 renderFilteredImage() {
         gaussian_coeff.xy *= gaussian_coeff.yz;
     }
 
-    vec4 color = color_sum / coefficient_sum;
+    return color_sum / coefficient_sum;
+}
+
+vec4 renderFilteredImage() {
+    // The quad's texture coordinates say where in the source it samples.
+    vec4 color = blurAt(ftcoord);
 
     // A color matrix fused into this second draw.
     if (feather > 0.5) color = colorMatrixOn(color);
     if (texType == 2) color = vec4(color.x);
 
     return color;
+}
+
+// A blur's draw as a fill: its texture coordinates carry the fill's fringe,
+// so paintMat maps the fragment to where it samples.
+vec4 renderFillBlur() {
+    return blurAt((paintMat * vec3(fpos, 1.0)).xy) * innerCol.a;
 }
 
 // The filter passes, defined in filters.glsl.
@@ -421,6 +474,8 @@ void main(void) {
     result = renderMorphology();
 #elif SELECT_SHADER == SHADER_TYPE_FilterImageOffset
     result = renderOffset();
+#elif SELECT_SHADER == SHADER_TYPE_FillBlur
+    result = renderFillBlur();
 #else
 #error A shader variant must be selected with the SELECT_SHADER pre-processor variable
 #endif
@@ -441,8 +496,9 @@ void main(void) {
     if (glyphTextureType == 1) {
         mask = vec4(mask.x);
     } else {
-        result = vec4(1, 1, 1, 1);
-        mask = vec4(mask.xyz * mask.w, mask.w);
+        // A color glyph keeps its own colors and takes the paint's opacity. The texture holds
+        // premultiplied colors.
+        result = vec4(result.a);
     }
 
     mask *= scissor;

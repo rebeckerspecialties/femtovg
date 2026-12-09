@@ -53,6 +53,7 @@ const SHADER_TYPE_FilterImageTransfer: i32 = 14;
 const SHADER_TYPE_FilterImageBlend: i32 = 15;
 const SHADER_TYPE_FilterImageMorphology: i32 = 16;
 const SHADER_TYPE_FilterImageOffset: i32 = 17;
+const SHADER_TYPE_FillBlur: i32 = 18;
 
 const TAU: f32 = 6.28318530717958647692528676655900577;
 
@@ -197,13 +198,12 @@ fn shade(vertex: VertexOutput, clip: f32) -> vec4<f32> {
             // below (like the other gradient cases); returning here would skip
             // the clip and antialiasing, so conic fills would ignore scissors.
             let d = conicAngleFraction(vertex, params);
-            // Straight endpoints, premultiplied post-mix (see renderGradient).
             let mixed = ditherGradient(mix(params.inner_col,params.outer_col,d), vertex.position.xy);
-            result = vec4<f32>(mixed.rgb * mixed.a, mixed.a);
+            result = premultiplyGradient(mixed, params);
         }
         case SHADER_TYPE_FillImageGradientConic: {
             let d = conicAngleFraction(vertex, params);
-            result = ditherGradient(textureSample(image_texture, image_sampler, vec2<f32>(d, 0.0)), vertex.position.xy);
+            result = ditherGradient(textureSample(image_texture, image_sampler, lutCoord(d)), vertex.position.xy);
         }
         case SHADER_TYPE_FilterImageColorMatrix: {
             return renderColorMatrix(vertex, params);
@@ -230,6 +230,9 @@ fn shade(vertex: VertexOutput, clip: f32) -> vec4<f32> {
         case SHADER_TYPE_FilterImageOffset: {
             return renderOffset(vertex, params);
         }
+        case SHADER_TYPE_FillBlur: {
+            result = renderFillBlur(vertex, params);
+        }
         default: {
             result = vec4<f32>(0.0, 0.0, 1.0, 1.0);
         }
@@ -244,8 +247,9 @@ fn shade(vertex: VertexOutput, clip: f32) -> vec4<f32> {
         if (params.glyph_texture_type == 1) {
             mask = vec4<f32>(mask.x);
         } else {
-            result = vec4<f32>(1, 1, 1, 1);
-            mask = vec4<f32>(mask.xyz * mask.w, mask.w);
+            // A color glyph keeps its own colors and takes the paint's opacity. The texture holds
+            // premultiplied colors.
+            result = vec4<f32>(result.a);
         }
 
         mask *= scissor;
@@ -350,9 +354,8 @@ fn renderGradientTwoPointRadial(vertex: VertexOutput, params: Params) -> vec4<f3
     if (!r.covered) {
         return vec4<f32>(0.0);
     }
-    // Straight endpoints, premultiplied post-mix (see renderGradient).
     let color = ditherGradient(mix(params.inner_col, params.outer_col, r.t), vertex.position.xy);
-    return vec4<f32>(color.rgb * color.a, color.a);
+    return premultiplyGradient(color, params);
 }
 
 fn renderImageGradientTwoPointRadial(vertex: VertexOutput, params: Params) -> vec4<f32> {
@@ -360,7 +363,7 @@ fn renderImageGradientTwoPointRadial(vertex: VertexOutput, params: Params) -> ve
     // textureSample() has to come before the early return: WGSL allows it
     // only in uniform control flow, and r.covered differs between fragments.
     // Chrome rejects the shader module otherwise; naga accepts it either way.
-    let color: vec4<f32> = textureSample(image_texture, image_sampler, vec2<f32>(r.t, 0.0));
+    let color: vec4<f32> = textureSample(image_texture, image_sampler, lutCoord(r.t));
     if (!r.covered) {
         return vec4<f32>(0.0);
     }
@@ -444,16 +447,29 @@ fn ditherGradient(color: vec4<f32>, fragcoord: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(color.rgb + d, color.a);
 }
 
+// Premultiplies a two-stop gradient's mixed color, unless its endpoints arrive
+// premultiplied (see GRADIENT_PREMULTIPLIED_INDEX), and clamps the color channels
+// to [0, alpha], which the dither can step outside.
+fn premultiplyGradient(color: vec4<f32>, params: Params) -> vec4<f32> {
+    let premultiplied = params.paint_mat[1].w;
+    let rgb = clamp(color.rgb * max(color.a, premultiplied), vec3<f32>(0.0), vec3<f32>(color.a));
+    return vec4<f32>(rgb, color.a);
+}
+
 fn renderGradient(vertex: VertexOutput, params: Params) -> vec4<f32> {
     // Calculate gradient color using box gradient
     let pt: vec2<f32> = (params.paint_mat * vec3<f32>(vertex.fpos, 1.0)).xy;
 
     let d: f32 = clamp((sdroundrect(pt, params.extent, params.radius) + params.feather*0.5) / params.feather, 0.0, 1.0);
-    // Endpoints arrive straight (unpremultiplied) so transparent stops keep
-    // their hue through the mix - the interpolation Canvas and SVG gradients
-    // apply; premultiply here for the compositing pipeline.
     let color: vec4<f32> = ditherGradient(mix(params.inner_col,params.outer_col,d), vertex.position.xy);
-    return vec4<f32>(color.rgb * color.a, color.a);
+    return premultiplyGradient(color, params);
+}
+
+// Where a gradient LUT is sampled for position `d`. Texel i holds the color
+// at i / 255, so map d = 0 and d = 1 onto the end texels' centres: the pads
+// then get the exact stop colors instead of a blend with the next texel.
+fn lutCoord(d: f32) -> vec2<f32> {
+    return vec2<f32>(d * (255.0 / 256.0) + 0.5 / 256.0, 0.0);
 }
 
 // Image-based Gradient; sample a texture using the gradient position.
@@ -462,7 +478,44 @@ fn renderImageGradient(vertex: VertexOutput, params: Params) -> vec4<f32> {
     let pt: vec2<f32> = (params.paint_mat * vec3<f32>(vertex.fpos, 1.0)).xy;
 
     let d: f32 = clamp((sdroundrect(pt, params.extent, params.radius) + params.feather*0.5) / params.feather, 0.0, 1.0);
-    return ditherGradient(textureSample(image_texture, image_sampler, vec2<f32>(d, 0.0)), vertex.position.xy);
+    return ditherGradient(textureSample(image_texture, image_sampler, lutCoord(d)), vertex.position.xy);
+}
+
+// The sRGB transfer curve (IEC 61966-2-1) on a premultiplied color, run on
+// the unpremultiplied color, alpha untouched: to sRGB when to_srgb, else to
+// linearRGB.
+fn transferColor(color: vec4<f32>, to_srgb: bool) -> vec4<f32> {
+    var c: vec4<f32> = color;
+    if (c.a > 0.0) {
+        c = vec4<f32>(c.rgb / c.a, c.a);
+    }
+    let x = clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    var y: vec3<f32>;
+    if (to_srgb) {
+        // mix evaluates both sides: keep pow off 0, where an exp2(log2) under fast math can give a NaN that
+        // mix carries even at weight 0. The clamp only touches the side step leaves out.
+        y = mix(x * 12.92, 1.055 * pow(max(x, vec3<f32>(0.0031308)), vec3<f32>(1.0 / 2.4)) - 0.055, step(vec3<f32>(0.0031308), x));
+    } else {
+        y = mix(x / 12.92, pow((x + 0.055) / 1.055, vec3<f32>(2.4)), step(vec3<f32>(0.04045), x));
+    }
+    return vec4<f32>(y * c.a, c.a);
+}
+
+// A sampled image texel as the paint uses it: premultiplied, converted by
+// the paint's transfer if it has one - rounded to 8 bits, as the transfer's
+// pass stores its result - then tinted.
+fn paintTexel(texel: vec4<f32>, params: Params) -> vec4<f32> {
+    var color: vec4<f32> = texel;
+    if (params.tex_type == 1) { color = vec4(color.xyz * color.w, color.w); }
+    if (params.tex_type == 2) { color = vec4(color.x); }
+    // The transfer is the paint matrix's first column's w (0 none, 1 to
+    // sRGB, 2 to linearRGB), which no image paint reads.
+    let transfer = params.paint_mat[0].w;
+    if (transfer > 0.5) {
+        color = floor(transferColor(color, transfer < 1.5) * 255.0 + 0.5) / 255.0;
+    }
+    // Apply color tint and alpha.
+    return color * params.inner_col;
 }
 
 fn renderImage(vertex: VertexOutput, params: Params) -> vec4<f32> {
@@ -472,24 +525,11 @@ fn renderImage(vertex: VertexOutput, params: Params) -> vec4<f32> {
     // Half a level toward the larger mip: browsers minify sharper than plain
     // trilinear (Chromium samples the larger level, Firefox downsamples
     // directly); no effect without mipmaps or under magnification.
-    var color: vec4<f32> = textureSampleBias(image_texture, image_sampler, pt, -0.5);
-
-    if (params.tex_type == 1) { color = vec4(color.xyz * color.w, color.w); }
-    if (params.tex_type == 2) { color = vec4(color.x); }
-
-    // Apply color tint and alpha.
-    color *= params.inner_col;
-    return color;
+    return paintTexel(textureSampleBias(image_texture, image_sampler, pt, -0.5), params);
 }
 
 fn renderPlainTextureCopy(vertex: VertexOutput, params: Params) -> vec4<f32> {
-    var color: vec4<f32> = textureSampleBias(image_texture, image_sampler, vertex.ftcoord, -0.5);
-
-    if (params.tex_type == 1) { color = vec4(color.xyz * color.w, color.w); }
-    if (params.tex_type == 2) { color = vec4(color.x); }
-    // Apply color tint and alpha.
-    color *= params.inner_col;
-    return color;
+    return paintTexel(textureSampleBias(image_texture, image_sampler, vertex.ftcoord, -0.5), params);
 }
 
 // A blur tap, premultiplied: a straight-alpha source is converted per tap,
@@ -497,24 +537,27 @@ fn renderPlainTextureCopy(vertex: VertexOutput, params: Params) -> vec4<f32> {
 // wants (converting the sum afterwards squared any alpha the taps lost). A
 // tap beyond the image reads transparent, as a filter's input is beyond its
 // edge in SVG and Canvas 2D, instead of the edge texel clamped outward; its
-// weight stays in the sum, so an edge fades.
+// weight stays in the sum, so an edge fades. A blur's own draws clamp to the
+// edge instead: their reach and a fill's fringe pass the source's edges.
 // With `radius` set, the tap reads the source's alpha alone, (0, 0, 0, a):
 // an alpha-only color matrix fused into the filter's first draw.
 fn blurTap(pos: vec2<f32>, params: Params) -> vec4<f32> {
     let uv = pos / params.extent;
-    let inside = all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0));
+    let inside = (all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0))) || i32(params.shader_type) == SHADER_TYPE_FillBlur;
     var color: vec4<f32> = textureSample(image_texture, image_sampler, uv);
     if (params.tex_type == 1) { color = vec4<f32>(color.xyz * color.w, color.w); }
     if (params.radius > 0.5) { color = vec4<f32>(0.0, 0.0, 0.0, color.w); }
     return color * select(0.0, 1.0, inside);
 }
 
-fn renderFilteredImage(vertex: VertexOutput, params: Params) -> vec4<f32> {
+// The Gaussian along image_blur_filter_direction, centered on `center` in
+// source pixels.
+fn blurAt(center: vec2<f32>, params: Params) -> vec4<f32> {
     let sampleCount: f32 = ceil(3.0 * params.image_blur_filter_sigma);
 
     var gaussian_coeff: vec3<f32> = params.image_blur_filter_coeff;
 
-    var color_sum: vec4<f32> = blurTap(vertex.fpos.xy, params) * gaussian_coeff.x;
+    var color_sum: vec4<f32> = blurTap(center, params) * gaussian_coeff.x;
     var coefficient_sum: f32 = gaussian_coeff.x;
     gaussian_coeff.x *= gaussian_coeff.y;
     gaussian_coeff.y *= gaussian_coeff.z;
@@ -527,8 +570,8 @@ fn renderFilteredImage(vertex: VertexOutput, params: Params) -> vec4<f32> {
         if (i >= sampleCount) {
             break;
         }
-        color_sum += blurTap(vertex.fpos.xy - i * params.image_blur_filter_direction, params) * gaussian_coeff.x;
-        color_sum += blurTap(vertex.fpos.xy + i * params.image_blur_filter_direction, params) * gaussian_coeff.x;
+        color_sum += blurTap(center - i * params.image_blur_filter_direction, params) * gaussian_coeff.x;
+        color_sum += blurTap(center + i * params.image_blur_filter_direction, params) * gaussian_coeff.x;
         coefficient_sum += 2.0 * gaussian_coeff.x;
 
         // Compute the coefficients incrementally:
@@ -537,11 +580,22 @@ fn renderFilteredImage(vertex: VertexOutput, params: Params) -> vec4<f32> {
         gaussian_coeff.y *= gaussian_coeff.z;
     }
 
-    var color: vec4<f32> = color_sum / coefficient_sum;
+    return color_sum / coefficient_sum;
+}
+
+fn renderFilteredImage(vertex: VertexOutput, params: Params) -> vec4<f32> {
+    // The quad's texture coordinates say where in the source it samples.
+    var color: vec4<f32> = blurAt(vertex.ftcoord, params);
 
     // A color matrix fused into this second draw.
     if (params.feather > 0.5) { color = colorMatrixOn(color, params); }
     if (params.tex_type == 2) { color = vec4<f32>(color.x); }
 
     return color;
+}
+
+// A blur's draw as a fill: its texture coordinates carry the fill's fringe,
+// so paint_mat maps the fragment to where it samples.
+fn renderFillBlur(vertex: VertexOutput, params: Params) -> vec4<f32> {
+    return blurAt((params.paint_mat * vec3<f32>(vertex.fpos, 1.0)).xy, params) * params.inner_col.a;
 }

@@ -5,7 +5,7 @@
 pub mod blend;
 pub mod pipelines;
 
-use femtovg::{renderer::WGPURenderer, Canvas, Color};
+use femtovg::{renderer::WGPURenderer, Canvas, Color, ImageFlags, Paint, Path, PixelFormat, RenderTarget};
 
 /// Set `FEMTOVG_REQUIRE_GPU` to turn "no adapter" from a skip into a failure:
 /// any value (`1`, `true`, `any`) requires that some adapter was found, and a
@@ -78,6 +78,7 @@ fn headless_device_with_texture_limit(limit: Option<u32>) -> Option<(wgpu::Devic
             limits
         },
         experimental_features: wgpu::ExperimentalFeatures::disabled(),
+        default_queue: wgpu::QueueDescriptor::default(),
         memory_hints: wgpu::MemoryHints::MemoryUsage,
         trace: wgpu::Trace::default(),
     })) {
@@ -107,11 +108,66 @@ pub fn render_rgba(
     clear: Color,
     draw: impl FnOnce(&mut Canvas<WGPURenderer>),
 ) -> Vec<u8> {
+    let renderer = WGPURenderer::new(device.clone(), queue.clone());
+    render_rgba_on(device, queue, width, height, clear, renderer, draw).0
+}
+
+/// [`render_rgba`] on a renderer the caller configured; hands the canvas
+/// back with the pixels, for the renderer's diagnostics.
+pub fn render_rgba_on(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    width: u32,
+    height: u32,
+    clear: Color,
+    renderer: WGPURenderer,
+    draw: impl FnOnce(&mut Canvas<WGPURenderer>),
+) -> (Vec<u8>, Canvas<WGPURenderer>) {
     let mut draw = Some(draw);
-    render_frames(device, queue, width, height, clear, 1, |canvas, _| {
+    let (mut frames, canvas) = render_frames_on(device, queue, width, height, clear, renderer, 1, |canvas, _| {
         (draw.take().unwrap())(canvas)
+    });
+    (frames.remove(0), canvas)
+}
+
+/// Renders `draw` on a `width` x `height` image target with `flags` besides
+/// its own, cleared to `clear`, then draws the image over the screen cleared
+/// to white and returns the screen's RGBA8 pixels, rows tightly packed.
+pub fn render_on_image(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    width: u32,
+    height: u32,
+    flags: ImageFlags,
+    clear: Color,
+    draw: impl FnOnce(&mut Canvas<WGPURenderer>),
+) -> Vec<u8> {
+    render_rgba(device, queue, width, height, Color::white(), |canvas| {
+        let image = canvas
+            .create_image_empty(
+                width as usize,
+                height as usize,
+                PixelFormat::Rgba8,
+                flags | ImageFlags::FLIP_Y | ImageFlags::PREMULTIPLIED,
+            )
+            .expect("image");
+        canvas.with_render_target(RenderTarget::Image(image), |canvas| {
+            canvas.clear_rect(0, 0, width, height, clear);
+            draw(canvas);
+        });
+        let (w, h) = (width as f32, height as f32);
+        let mut path = Path::new();
+        path.rect(0.0, 0.0, w, h);
+        let mut paint = Paint::image(image, 0.0, 0.0, w, h, 0.0, 1.0);
+        paint.set_anti_alias(false);
+        canvas.fill_path(&path, &paint);
     })
-    .remove(0)
+}
+
+/// The RGBA8 pixel at (`x`, `y`) of tightly packed rows `width` wide.
+pub fn pixel(out: &[u8], width: u32, x: u32, y: u32) -> &[u8] {
+    let i = ((y * width + x) * 4) as usize;
+    &out[i..i + 4]
 }
 
 /// Renders `frames` frames in turn on one fresh canvas of `width` x
@@ -124,8 +180,25 @@ pub fn render_frames(
     height: u32,
     clear: Color,
     frames: usize,
-    mut draw: impl FnMut(&mut Canvas<WGPURenderer>, usize),
+    draw: impl FnMut(&mut Canvas<WGPURenderer>, usize),
 ) -> Vec<Vec<u8>> {
+    let renderer = WGPURenderer::new(device.clone(), queue.clone());
+    render_frames_on(device, queue, width, height, clear, renderer, frames, draw).0
+}
+
+/// [`render_frames`] on a renderer the caller configured; hands the canvas
+/// back with the frames' pixels.
+#[allow(clippy::too_many_arguments)]
+pub fn render_frames_on(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    width: u32,
+    height: u32,
+    clear: Color,
+    renderer: WGPURenderer,
+    frames: usize,
+    mut draw: impl FnMut(&mut Canvas<WGPURenderer>, usize),
+) -> (Vec<Vec<u8>>, Canvas<WGPURenderer>) {
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("femtovg test target"),
         size: wgpu::Extent3d {
@@ -139,11 +212,11 @@ pub fn render_frames(
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
-    let renderer = WGPURenderer::new(device.clone(), queue.clone());
     let mut canvas = Canvas::new(renderer).expect("canvas");
     canvas.set_size(width, height, 1.0);
-    (0..frames)
+    let pixels = (0..frames)
         .map(|frame| {
             canvas.clear_rect(0, 0, width, height, clear);
             draw(&mut canvas, frame);
@@ -207,5 +280,6 @@ pub fn render_frames(
             readback.unmap();
             pixels
         })
-        .collect()
+        .collect();
+    (pixels, canvas)
 }
