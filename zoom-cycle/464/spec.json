@@ -1,0 +1,7 @@
+{"title": "#464 fill-edge coverage (master / #464)", "before": "m", "after": "f464",
+ "refs": ["webkit", "area", "chromium", "firefox"], "framings": ["p480", "hd"],
+ "cases": [
+  {"label": "422 cusp", "file": "issues__422__cusp", "focus": [512, 415]},
+  {"label": "423 bars and ring", "file": "issues__423__repro", "focus": [100, 60]},
+  {"label": "433 short sliver", "file": "issues__433__s_flat_dy0.25", "focus": [100, 100]}
+ ]}

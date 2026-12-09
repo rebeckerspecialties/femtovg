@@ -1,0 +1,7 @@
+{"title": "#378 color-interpolation=linearRGB (master before / after #475)", "before": "hb", "after": "hc",
+ "refs": ["chromium", "firefox", "webkit"], "framings": ["p480", "hd"],
+ "cases": [
+  {"label": "linear gradient", "file": "painting__color-interpolation__gradient-colorspace-linearrgb-blend", "focus": [100, 100]},
+  {"label": "radial gradient, focal point", "file": "painting__color-interpolation__radial-gradient-linearrgb", "focus": [70, 90]},
+  {"label": "luminance mask", "file": "masking__mask__mask-color-interpolation-linearrgb", "focus": [100, 100]}
+ ]}
