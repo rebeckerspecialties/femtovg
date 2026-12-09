@@ -1,0 +1,6 @@
+E-cores, all                 instr   9581.69 M  cycles   5162.90 M  IPC 1.86  L1D ld miss 139735.3 k (14.58/ki)  st miss 135972.2 k (14.19/ki)  mispred  9151.3 k ( 8.30/kbr)  TLB 27512.6 k  L1I 6005.8 k
+  E PendingMask              instr   1225.72 M  cycles    471.17 M  IPC 2.60  L1D ld miss   9904.9 k ( 8.08/ki)  st miss  8421.1 k (6.87/ki)  mispred  1555.9 k ( 8.27/kbr)  TLB  944.2 k  L1I  227.1 k
+  E draw_glyph_quads         instr     10.74 M  cycles      4.23 M  IPC 2.54  L1D ld miss     95.0 k ( 8.85/ki)  st miss    73.1 k (6.81/ki)  mispred    12.7 k ( 7.99/kbr)  TLB   16.6 k  L1I    3.1 k
+  E draw_glyph_run           instr   1471.63 M  cycles    578.34 M  IPC 2.54  L1D ld miss  12393.8 k ( 8.42/ki)  st miss 10364.9 k (7.04/ki)  mispred  1929.4 k ( 8.58/kbr)  TLB 1304.9 k  L1I  300.0 k
+  E render_atlas             instr   1441.21 M  cycles    563.65 M  IPC 2.56  L1D ld miss  12031.6 k ( 8.35/ki)  st miss 10096.4 k (7.01/ki)  mispred  1876.7 k ( 8.51/kbr)  TLB 1218.1 k  L1I  285.7 k
+P-cores, all                 instr     73.42 M  cycles     27.11 M  IPC 2.71  L1D ld miss     26.7 k ( 0.36/ki)  st miss     8.4 k (0.11/ki)  mispred    13.3 k (24.10/kbr)  TLB    9.5 k  L1I    2.3 k

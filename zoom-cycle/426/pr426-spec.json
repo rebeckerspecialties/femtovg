@@ -1,0 +1,9 @@
+{"title": "#426 atlas text through fill_text (master / this PR)", "before": "m-shape", "after": "gf-shape",
+ "refs": ["chromium", "webkit"], "framings": ["p480", "hd"],
+ "cases": [
+  {"label": "Latin (Arial)", "file": "/Users/matt/src/femtovg-wt/ga426/tests/svg/issues/426/latin-labels.svg", "focus": [80, 118]},
+  {"label": "Simplified Chinese (Hiragino Sans GB)", "file": "/Users/matt/src/femtovg-wt/ga426/tests/svg/issues/426/cjk-labels.svg", "focus": [60, 118]},
+  {"label": "Arabic (Geeza Pro)", "file": "/Users/matt/src/femtovg-wt/ga426/tests/svg/issues/426/arabic-labels.svg", "focus": [80, 118]},
+  {"label": "Babylon.js GUI capture (Arial 24 px)", "file": "/Users/matt/src/femtovg-wt/runs/zc/demo-corpus/corpus/babylon/gui-input-text-area-with-placeholder.svg", "focus": [260, 50]},
+  {"label": "#426 repro", "file": "/Users/matt/src/femtovg-wt/ga426/tests/svg/issues/426/text-subpixel-negative-x-offsets.svg", "focus": [130, 85]}
+ ]}
