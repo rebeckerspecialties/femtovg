@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html><body style="margin:0;background:black">
+<pre id="out"></pre>
+<script>
+const W = 8;
+function make() { const c = document.createElement('canvas'); c.width = c.height = W; return c; }
+const src = make(), s = src.getContext('2d');
+s.globalCompositeOperation = 'copy';
+s.fillStyle = 'rgba(128,128,128,0.502)';
+s.fillRect(0, 0, W, W);
+const lines = ['src getImageData (unpremultiplied API): ' + Array.from(s.getImageData(4, 4, 1, 1).data)];
+for (const [name, under] of [['white', '#fff'], ['black', '#000']]) {
+  const d = make(), x = d.getContext('2d');
+  x.fillStyle = under; x.fillRect(0, 0, W, W);
+  x.drawImage(src, 0, 0);
+  lines.push('src over ' + name + ': ' + Array.from(x.getImageData(4, 4, 1, 1).data));
+}
+document.getElementById('out').textContent = lines.join('\n');
+</script>
+</body></html>

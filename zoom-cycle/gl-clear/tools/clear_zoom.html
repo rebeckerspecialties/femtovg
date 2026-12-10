@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html><body>
+<pre id="out"></pre>
+<script>
+// Chromium reference for clear_zoom.rs: the same rows on a transparent canvas, drawn nearest over white | black.
+const LADDER = [1, 1.25, 1.5, 1.75, 2, 3, 4, 3, 2, 1.75, 1.5, 1.25, 1, 0.75, 0.5, 0.33, 0.25, 0.33, 0.5, 0.75, 1];
+const ROWS = [[128, 128, 128, 128], [255, 0, 0, 64], [0, 128, 255, 191], [200, 100, 50, 128]];
+const src = document.createElement('canvas');
+src.width = 64; src.height = 32;
+const s = src.getContext('2d');
+ROWS.forEach(([r, g, b, a], i) => { s.fillStyle = `rgba(${r},${g},${b},${a / 255})`; s.fillRect(0, i * 8, 64, 8); });
+const lines = [];
+for (const [name, w, h] of [['p480', 854, 480], ['hd', 1920, 1080]]) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const x = c.getContext('2d');
+  const unit = h / 480;
+  LADDER.forEach((zoom, step) => {
+    x.fillStyle = '#fff'; x.fillRect(0, 0, w, h);
+    x.fillStyle = '#000'; x.fillRect(w / 2, 0, w / 2, h);
+    x.imageSmoothingEnabled = false;
+    const iw = 512 * unit * zoom, ih = 256 * unit * zoom;
+    x.drawImage(src, w / 2 - iw / 2, h / 2 - ih / 2, iw, ih);
+    lines.push(`${name}-${String(step).padStart(2, '0')} ${c.toDataURL('image/png')}`);
+  });
+}
+document.getElementById('out').textContent = lines.join('\n');
+</script>
+</body></html>
