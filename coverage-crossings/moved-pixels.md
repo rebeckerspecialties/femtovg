@@ -1,0 +1,31 @@
+| frame | moved px | self: nearer | farther | before | after | area: nearer | farther | before | after | Chromium: nearer | farther | before | after |
+|:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| external__buseybench__corpus__buseybench__gemini-3-7-flash@p480 | 2 | 1 | 0 | 13.0 | 12.5 | 1 | 0 | 2.0 | 1.5 | 0 | 1 | 2.0 | 2.5 |
+| external__buseybench__corpus__buseybench__glm-5v-turbo@p480 | 1 | 1 | 0 | 14.0 | 9.0 | 1 | 0 | 5.0 | 0.0 | 1 | 0 | 7.0 | 2.0 |
+| external__issues__harness__zoom-ladder__thin-fill-mask-frames__tiger9@hd | 1 | 1 | 0 | 15.0 | 14.0 | 1 | 0 | 3.0 | 2.0 | 1 | 0 | 1.0 | 0.0 |
+| external__issues__harness__zoom-ladder__thin-fill-mask-frames__tiger9@p480 | 15 | 10 | 4 | 20.8 | 19.9 | 6 | 8 | 7.3 | 7.4 | 7 | 5 | 6.8 | 6.9 |
+| external__wpt__20-clippath-unions-and-masks__resvg-clippath-clip-rule-from-parent-node@hd | 6 | 6 | 0 | 38.7 | 2.3 | 6 | 0 | 41.8 | 2.8 | 6 | 0 | 35.8 | 5.2 |
+| external__wpt__20-clippath-unions-and-masks__resvg-clippath-clip-rule-from-parent-node@p480 | 6 | 6 | 0 | 44.3 | 0.3 | 6 | 0 | 44.2 | 1.2 | 6 | 0 | 41.3 | 5.7 |
+| external__wpt__20-clippath-unions-and-masks__resvg-clippath-mixed-clip-rule@hd | 12 | 10 | 0 | 20.0 | 2.3 | 12 | 0 | 24.8 | 2.7 | 4 | 8 | 25.0 | 9.7 |
+| external__wpt__20-clippath-unions-and-masks__resvg-clippath-mixed-clip-rule@p480 | 12 | 12 | 0 | 17.2 | 0.2 | 12 | 0 | 16.8 | 1.0 | 6 | 6 | 15.6 | 7.8 |
+| external__wpt__20-clippath-unions-and-masks__resvg-clippath-multiple-children@hd | 6 | 6 | 0 | 38.7 | 2.3 | 6 | 0 | 41.8 | 2.8 | 6 | 0 | 46.2 | 16.8 |
+| external__wpt__20-clippath-unions-and-masks__resvg-clippath-multiple-children@p480 | 6 | 6 | 0 | 44.3 | 0.3 | 6 | 0 | 44.2 | 1.2 | 4 | 2 | 45.8 | 10.2 |
+| external__wpt__20-clippath-unions-and-masks__resvg-clippath-nested-clip-path@hd | 6 | 6 | 0 | 38.7 | 2.3 | 6 | 0 | 41.8 | 2.8 | 6 | 0 | 35.8 | 5.2 |
+| external__wpt__20-clippath-unions-and-masks__resvg-clippath-nested-clip-path@p480 | 6 | 6 | 0 | 44.3 | 0.3 | 6 | 0 | 44.2 | 1.2 | 6 | 0 | 43.0 | 5.3 |
+| external__wpt__20-clippath-unions-and-masks__resvg-clippath-on-self@hd | 6 | 6 | 0 | 38.7 | 2.3 | 6 | 0 | 41.8 | 2.8 | 6 | 0 | 46.2 | 16.8 |
+| external__wpt__20-clippath-unions-and-masks__resvg-clippath-on-self@p480 | 6 | 6 | 0 | 44.3 | 0.3 | 6 | 0 | 44.2 | 1.2 | 4 | 2 | 46.0 | 10.3 |
+| external__wpt__24-text-subpixel-spacing-and-negative-offsets__text-negative-fractional-letter-spacing@p480 | 17 | 15 | 2 | 21.1 | 2.6 | 6 | 11 | 16.7 | 14.0 | 6 | 11 | 37.9 | 42.4 |
+| external__wpt__24-text-subpixel-spacing-and-negative-offsets__text-negative-fractional-letter-spacing-ref@p480 | 17 | 15 | 2 | 21.1 | 2.6 | 6 | 11 | 16.7 | 14.0 | 6 | 11 | 37.9 | 42.4 |
+| external__wpt__24-text-subpixel-spacing-and-negative-offsets__text-right-aligned-with-letter-spacing@p480 | 5 | 2 | 3 | 10.6 | 7.6 | 5 | 0 | 84.6 | 74.0 | 4 | 1 | 87.8 | 83.2 |
+| external__wpt__24-text-subpixel-spacing-and-negative-offsets__text-right-aligned-with-letter-spacing-ref@p480 | 5 | 2 | 3 | 10.6 | 7.6 | 5 | 0 | 84.6 | 74.0 | 4 | 1 | 87.8 | 83.2 |
+| external__wpt__27-arabic-bidi-and-shaping__resvg-direction-rtl@p480 | 12 | 12 | 0 | 37.7 | 7.3 | 12 | 0 | 186.8 | 153.7 | 12 | 0 | 186.8 | 153.7 |
+| external__wpt__27-arabic-bidi-and-shaping__resvg-direction-rtl-ref@p480 | 12 | 12 | 0 | 37.7 | 7.3 | 12 | 0 | 186.8 | 153.7 | 12 | 0 | 186.8 | 153.7 |
+| external__wpt__27-arabic-bidi-and-shaping__resvg-direction-rtl-vertical-ref@p480 | 5 | 5 | 0 | 31.6 | 3.8 | 5 | 0 | 234.2 | 204.8 | 5 | 0 | 234.2 | 204.8 |
+| issues__426__arabic-labels@hd | 73 | 70 | 3 | 41.5 | 4.7 | 35 | 37 | 33.7 | 35.5 | 28 | 45 | 57.7 | 69.9 |
+| issues__426__arabic-labels@p480 | 174 | 148 | 25 | 24.2 | 2.9 | 114 | 60 | 54.0 | 42.4 | 95 | 79 | 68.1 | 59.2 |
+| issues__431__multiple-children@hd | 6 | 6 | 0 | 38.7 | 2.3 | 6 | 0 | 41.8 | 2.8 | 6 | 0 | 46.2 | 16.8 |
+| issues__431__multiple-children@p480 | 6 | 6 | 0 | 44.3 | 0.3 | 6 | 0 | 44.2 | 1.2 | 4 | 2 | 45.8 | 10.2 |
+| issues__431__repro@hd | 6 | 6 | 0 | 38.7 | 2.3 | 6 | 0 | 41.8 | 2.8 | 6 | 0 | 35.8 | 5.2 |
+| issues__431__repro@p480 | 6 | 6 | 0 | 44.3 | 0.3 | 6 | 0 | 44.2 | 1.2 | 6 | 0 | 41.3 | 5.7 |
+| issues__431__repro-nonzero@hd | 6 | 6 | 0 | 19.3 | 1.3 | 6 | 0 | 21.7 | 2.3 | 5 | 1 | 17.5 | 4.8 |
+| issues__431__repro-nonzero@p480 | 6 | 6 | 0 | 22.0 | 0.3 | 6 | 0 | 22.2 | 0.2 | 5 | 1 | 24.0 | 4.7 |
