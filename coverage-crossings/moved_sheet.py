@@ -1,6 +1,7 @@
 """moved_sheet.py OUT.png BEFORE AFTER ROW... ; ROW = key@framing[:cx,cy[:w,h[:zoom]]];note
 Five columns: before | after (moved pixels outlined red) | Chromium | before vs Chromium | after vs Chromium.
-Diff panels: white within 1/255, orange 1..20, red beyond 20; the window centres on the densest moved pixels.
+Diff panels: white where equal, orange 1..20/255, red beyond 20, moved pixels outlined blue; the window centres on the
+densest moved pixels unless given.
 REF=area|self|chromium picks the reference (default chromium)."""
 import os
 REF = os.environ.get('REF', 'chromium')
@@ -36,10 +37,17 @@ for row in rows:
     pb = Image.fromarray(pb); dr = ImageDraw.Draw(pb)
     for yy, xx in zip(*np.where(moved[sl])):
         dr.rectangle([xx * z, yy * z, xx * z + z - 1, yy * z + z - 1], outline=(255, 0, 0), width=max(1, z // 6))
+    diffs = []
+    for panel in (da, db):
+        im = Image.fromarray(panel); dd = ImageDraw.Draw(im)
+        for yy, xx in zip(*np.where(moved[sl])):
+            dd.rectangle([xx * z, yy * z, xx * z + z - 1, yy * z + z - 1], outline=(0, 70, 255), width=max(1, z // 6))
+        diffs.append(im)
+    red = [int((np.abs(im - r)[sl][..., :3].max(axis=2)[moved[sl]] > 20).sum()) for im in (a, b)]
     n = int(moved.sum()); m = int(np.abs(a - b)[..., :3].max())
-    title = f'{key}: {n} px moved, by up to {m}/255; window {w}x{h} at {x0},{y0} (x{z}). {note}'
-    panels_all.append((title, [Image.fromarray(pa), pb, Image.fromarray(pr), Image.fromarray(da), Image.fromarray(db)]))
-labels = [f'before ({A})', f'after ({B}), moved pixels outlined', REF_NAME, f'before vs {REF_NAME.split(" (")[0]}', f'after vs {REF_NAME.split(" (")[0]}']
+    title = f'{key.split("__")[-1]}: {n} px moved, by up to {m}/255; window {w}x{h} at {x0},{y0} (x{z}); red among moved pixels shown {red[0]} -> {red[1]}. {note}'
+    panels_all.append((title, [Image.fromarray(pa), pb, Image.fromarray(pr), *diffs]))
+labels = ['before (master)', 'after (this PR), moved pixels outlined', REF_NAME, f'before vs {REF_NAME.split(" (")[0]}', f'after vs {REF_NAME.split(" (")[0]}']
 pw = max(p[1][0].width for p in panels_all); ph = [p[1][0].height for p in panels_all]
 W = 5 * (pw + 8) + 8; H = sum(h + 40 for h in ph) + 8
 sheet = Image.new('RGB', (W, H), 'white'); d = ImageDraw.Draw(sheet); y = 4
