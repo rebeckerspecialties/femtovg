@@ -8,7 +8,7 @@ def load(p):
 rows = []
 for line in open(os.path.join(out, 'moved.txt')):
     kf = line.strip()
-    m, c = load(f'{out}/frames/m/{kf}.png'), load(f'{out}/frames/cx/{kf}.png')
+    m, c = load(f'{out}/frames/s/{kf}.png'), load(f'{out}/frames/sb/{kf}.png')
     if m is None or c is None: continue
     moved = np.abs(m - c).max(axis=2) > 0
     rec = [kf, int(moved.sum())]

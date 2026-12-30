@@ -47,7 +47,7 @@ for row in rows:
     n = int(moved.sum()); m = int(np.abs(a - b)[..., :3].max())
     title = f'{key.split("__")[-1]}: {n} px moved, by up to {m}/255; window {w}x{h} at {x0},{y0} (x{z}); red among moved pixels shown {red[0]} -> {red[1]}. {note}'
     panels_all.append((title, [Image.fromarray(pa), pb, Image.fromarray(pr), *diffs]))
-labels = ['before (master)', 'after (this PR), moved pixels outlined', REF_NAME, f'before vs {REF_NAME.split(" (")[0]}', f'after vs {REF_NAME.split(" (")[0]}']
+labels = ['before (#482 + #483)', 'after (this PR), moved pixels outlined', REF_NAME, f'before vs {REF_NAME.split(" (")[0]}', f'after vs {REF_NAME.split(" (")[0]}']
 pw = max(p[1][0].width for p in panels_all); ph = [p[1][0].height for p in panels_all]
 W = 5 * (pw + 8) + 8; H = sum(h + 40 for h in ph) + 8
 sheet = Image.new('RGB', (W, H), 'white'); d = ImageDraw.Draw(sheet); y = 4
